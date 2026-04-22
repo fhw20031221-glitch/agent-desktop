@@ -224,19 +224,30 @@ async function createFreshSession() {
 }
 
 async function handleSend(question) {
+  let streamHandle = null
   try {
     if (!appState.workspaceEntries.length) {
       throw new Error('请先打开本地项目')
     }
 
+    activeStream?.abort?.()
+    streamHandle = chatPanel.beginAssistantStream()
+    streamHandle.update('**准备请求**\n\n正在检查登录状态与会话...')
+
     const sessionId = await ensureSessionReady()
+    streamHandle.update('**分析问题**\n\n正在从本地项目检索相关文件...')
+
     const relevantPaths = await collectRelevantPaths({
       question,
       activeFile: codeEditor.getActivePath(),
       chatFiles: chatPanel.chatFiles,
       searchFn: (query, limit) => workspaceApi.searchProject(query, limit),
     })
+    streamHandle.update(`**读取上下文**\n\n正在读取 ${relevantPaths.length} 个相关文件片段...`)
+
     const snippets = await buildSnippets(relevantPaths, (projectPath) => workspaceApi.readProjectFile(projectPath))
+    streamHandle.update('**整理工作区**\n\n正在生成 repo-map 并准备发送到服务端...')
+
     const repoMapText = buildRepoMapText({
       projectName: appState.projectName,
       entries: appState.workspaceEntries,
@@ -245,8 +256,7 @@ async function handleSend(question) {
     })
     chatPanel.setRepoMap(repoMapText)
 
-    activeStream?.abort?.()
-    const streamHandle = chatPanel.beginAssistantStream()
+    let latestActivityText = '正在准备请求...'
     activeStream = startAskStream({
       sessionId,
       payload: {
@@ -257,7 +267,10 @@ async function handleSend(question) {
         repo_map_text: repoMapText,
         snippets,
       },
-      onActivity: () => {},
+      onActivity: (activity) => {
+        latestActivityText = `**${activity.title || '处理中'}**\n\n${activity.detail || ''}`.trim()
+        streamHandle.update(latestActivityText)
+      },
       onPartialResponse: (text) => streamHandle.update(text),
       onDone: async (result) => {
         streamHandle.finish(result.response, result.stats)
@@ -269,10 +282,14 @@ async function handleSend(question) {
           }
         }
       },
-      onError: (err) => streamHandle.error(err.message),
+      onError: (err) => streamHandle.error(err.message || latestActivityText || '请求失败'),
     })
   } catch (err) {
-    chatPanel.addAssistantMessage(`❌ ${err.message}`)
+    if (streamHandle) {
+      streamHandle.error(err.message || '请求失败')
+    } else {
+      chatPanel.addAssistantMessage(`❌ ${err.message}`)
+    }
   }
 }
 
