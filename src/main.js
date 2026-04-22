@@ -18,7 +18,15 @@ import {
   saveServerConfig,
   startAskStream,
 } from './server/client.js'
-import { clearSessionState, getSessionState, setCurrentSessionId, setQuota, setServerConfig, setSessions, setUser } from './auth/session-store.js'
+import {
+  clearSessionState,
+  getSessionState,
+  setCurrentSessionId,
+  setQuota,
+  setServerConfig,
+  setSessions,
+  setUser,
+} from './auth/session-store.js'
 import { buildRepoMapText } from './workspace/repo-map.js'
 import { buildSnippets, collectRelevantPaths } from './workspace/search.js'
 
@@ -48,6 +56,8 @@ const chatPanel = new ChatPanel({
   addActiveFileBtn: document.getElementById('add-active-file-btn'),
   clearContextFilesBtn: document.getElementById('clear-context-files-btn'),
   settingsMeta: document.getElementById('settings-meta'),
+  modeAskBtn: document.getElementById('mode-ask-btn'),
+  modeCodeBtn: document.getElementById('mode-code-btn'),
 })
 
 Split(['#panel-sidebar', '#panel-editor', '#panel-chat'], {
@@ -80,6 +90,10 @@ const allowInsecureTls = document.getElementById('allow-insecure-tls')
 
 let fileOpenRequestId = 0
 let activeStream = null
+
+function normalizeProjectPath(projectPath) {
+  return String(projectPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+}
 
 function updateProjectHeader(projectName, projectRoot = '') {
   projectNameEl.textContent = projectName ? `📂 ${projectName}` : '未加载项目'
@@ -120,6 +134,102 @@ function resetWorkspaceForProject() {
   chatPanel.setActiveFile('')
   statusLanguage.innerHTML = '<i class="codicon codicon-symbol-keyword"></i> —'
   statusCursor.textContent = 'Ln 1, Col 1'
+}
+
+function mergeExecutionSummary(summary, fallbackSteps = [], extraSteps = []) {
+  const merged = [
+    ...fallbackSteps,
+    ...(Array.isArray(summary?.steps) ? summary.steps : []),
+    ...extraSteps,
+  ]
+  const seen = new Set()
+  const steps = merged.filter((item) => {
+    const key = [
+      String(item?.phase || ''),
+      String(item?.title || ''),
+      String(item?.detail || ''),
+      String(item?.status || ''),
+    ].join('|')
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  if (!steps.length) return null
+  return {
+    headline: String(summary?.headline || steps[steps.length - 1]?.title || '执行摘要'),
+    steps: steps.map((item) => ({
+      phase: String(item?.phase || 'thinking'),
+      title: String(item?.title || '处理中'),
+      detail: String(item?.detail || ''),
+      status: String(item?.status || 'done'),
+    })),
+  }
+}
+
+function buildPreviewModel(previewResult, edits) {
+  const files = Array.isArray(previewResult?.files) ? previewResult.files : []
+  const readyFiles = files.filter((item) => item.status === 'ready')
+  const readyPaths = new Set(readyFiles.map((item) => normalizeProjectPath(item.path)))
+  const applicableEdits = (Array.isArray(edits) ? edits : []).filter((item) => readyPaths.has(normalizeProjectPath(item.path)))
+  const baseHashes = Object.fromEntries(
+    readyFiles
+      .filter((item) => item.baseHash)
+      .map((item) => [normalizeProjectPath(item.path), item.baseHash]),
+  )
+
+  return {
+    interactive: true,
+    state: 'pending',
+    busy: false,
+    canApply: applicableEdits.length > 0,
+    summaryText: `可应用 ${readyFiles.length} 个文件${previewResult?.errorCount ? `，失败 ${previewResult.errorCount} 个` : ''}`,
+    note: applicableEdits.length > 0 ? '' : '没有可应用的本地修改。',
+    files,
+    diffText: readyFiles.map((item) => item.diffText).filter(Boolean).join('\n\n'),
+    applicableEdits,
+    baseHashes,
+    onApply: null,
+    onCancel: null,
+  }
+}
+
+function refreshOpenFiles(updatedFiles = []) {
+  const activePath = codeEditor.getActivePath()
+  for (const item of updatedFiles) {
+    const normalized = normalizeProjectPath(item.path)
+    const entry = appState.workspaceEntries.find((raw) => normalizeProjectPath(raw.path) === normalized)
+    if (entry) {
+      Object.assign(entry, {
+        kind: 'file',
+        language: item.language,
+        size: item.size,
+        lines: item.lines,
+        has_content: true,
+        summary: item.summary || '',
+      })
+    }
+
+    fileTree.updateFileEntry(normalized, {
+      content: item.content,
+      language: item.language,
+      hasContent: true,
+      lines: item.lines,
+      size: item.size,
+      summary: item.summary || '',
+    })
+
+    if (codeEditor.hasTab(normalized)) {
+      codeEditor.updateTabContent(normalized, item.content, item.language)
+    }
+  }
+
+  if (activePath) {
+    const activeEntry = fileTree.getFileEntry(activePath)
+    if (activeEntry?.language) {
+      statusLanguage.innerHTML = `<i class="codicon codicon-symbol-keyword"></i> ${activeEntry.language}`
+    }
+  }
+  updateRepoMap()
 }
 
 async function openLocalFile(projectPath) {
@@ -168,6 +278,7 @@ async function openFolder() {
       statusFileCount.innerHTML = '<i class="codicon codicon-file"></i> 0 个文件'
       return
     }
+
     appState.projectName = result.projectName
     appState.projectRoot = result.projectRoot
     appState.workspaceEntries = result.entries || []
@@ -223,7 +334,7 @@ async function createFreshSession() {
   chatPanel.appendHistory([])
 }
 
-async function handleSend(question) {
+async function handleSend({ question, mode }) {
   let streamHandle = null
   try {
     if (!appState.workspaceEntries.length) {
@@ -231,11 +342,35 @@ async function handleSend(question) {
     }
 
     activeStream?.abort?.()
-    streamHandle = chatPanel.beginAssistantStream()
-    streamHandle.update('**准备请求**\n\n正在检查登录状态与会话...')
+    streamHandle = chatPanel.beginAssistantStream({ mode })
 
+    const localActivities = []
+    const remoteActivities = []
+    const recordActivity = (activity, target = localActivities) => {
+      const normalized = {
+        phase: String(activity?.phase || 'thinking'),
+        title: String(activity?.title || '处理中'),
+        detail: String(activity?.detail || ''),
+        status: String(activity?.status || 'done'),
+      }
+      target.push(normalized)
+      streamHandle.addActivity(normalized)
+      return normalized
+    }
+
+    recordActivity({
+      phase: 'system',
+      title: '准备请求',
+      detail: '正在检查登录状态与会话',
+      status: 'running',
+    })
     const sessionId = await ensureSessionReady()
-    streamHandle.update('**分析问题**\n\n正在从本地项目检索相关文件...')
+    recordActivity({
+      phase: 'system',
+      title: '会话已就绪',
+      detail: `当前会话 ${sessionId.slice(0, 8)}`,
+      status: 'done',
+    })
 
     const relevantPaths = await collectRelevantPaths({
       question,
@@ -243,10 +378,20 @@ async function handleSend(question) {
       chatFiles: chatPanel.chatFiles,
       searchFn: (query, limit) => workspaceApi.searchProject(query, limit),
     })
-    streamHandle.update(`**读取上下文**\n\n正在读取 ${relevantPaths.length} 个相关文件片段...`)
+    recordActivity({
+      phase: 'local',
+      title: '本地检索上下文',
+      detail: `已选中 ${relevantPaths.length} 个候选文件`,
+      status: 'done',
+    })
 
     const snippets = await buildSnippets(relevantPaths, (projectPath) => workspaceApi.readProjectFile(projectPath))
-    streamHandle.update('**整理工作区**\n\n正在生成 repo-map 并准备发送到服务端...')
+    recordActivity({
+      phase: 'local',
+      title: '读取代码片段',
+      detail: `已读取 ${snippets.length} 个本地代码片段`,
+      status: 'done',
+    })
 
     const repoMapText = buildRepoMapText({
       projectName: appState.projectName,
@@ -255,11 +400,17 @@ async function handleSend(question) {
       chatFiles: chatPanel.chatFiles,
     })
     chatPanel.setRepoMap(repoMapText)
+    recordActivity({
+      phase: 'local',
+      title: '生成编辑提示词',
+      detail: '已整理 repo-map、最近会话与本地工作区上下文',
+      status: 'done',
+    })
 
-    let latestActivityText = '正在准备请求...'
     activeStream = startAskStream({
       sessionId,
       payload: {
+        mode,
         question,
         project_name: appState.projectName,
         active_file: codeEditor.getActivePath(),
@@ -268,12 +419,79 @@ async function handleSend(question) {
         snippets,
       },
       onActivity: (activity) => {
-        latestActivityText = `**${activity.title || '处理中'}**\n\n${activity.detail || ''}`.trim()
-        streamHandle.update(latestActivityText)
+        recordActivity(activity, remoteActivities)
       },
-      onPartialResponse: (text) => streamHandle.update(text),
+      onPartialResponse: (text) => {
+        if (mode === 'ask') {
+          streamHandle.setPartial(text)
+        }
+      },
       onDone: async (result) => {
-        streamHandle.finish(result.response, result.stats)
+        const resolvedMode = result.mode || mode
+        let preview = null
+        let extraSteps = []
+
+        if (
+          resolvedMode === 'code'
+          && result.edit_plan?.status === 'ready'
+          && Array.isArray(result.edit_plan.edits)
+          && result.edit_plan.edits.length > 0
+        ) {
+          const previewStartStep = {
+            phase: 'local',
+            title: '生成本地预览',
+            detail: `正在为 ${new Set(result.edit_plan.edits.map((item) => normalizeProjectPath(item.path))).size} 个文件生成 diff`,
+            status: 'running',
+          }
+          streamHandle.addActivity(previewStartStep)
+
+          const previewResult = await workspaceApi.previewEditPlan({ edits: result.edit_plan.edits })
+          const previewDoneStep = {
+            phase: 'local',
+            title: '生成本地预览',
+            detail: previewResult.readyCount > 0
+              ? `已生成 ${previewResult.readyCount} 个文件的补丁预览${previewResult.errorCount ? `，${previewResult.errorCount} 个失败` : ''}`
+              : '没有生成可应用的本地补丁预览',
+            status: previewResult.readyCount > 0 ? 'done' : 'error',
+          }
+          extraSteps = [previewStartStep, previewDoneStep]
+          streamHandle.addActivity(previewDoneStep)
+          preview = buildPreviewModel(previewResult, result.edit_plan.edits)
+          preview.onApply = async () => {
+            const applyResult = await workspaceApi.applyEditPlan({
+              edits: preview.applicableEdits,
+              baseHashes: preview.baseHashes,
+            })
+            const updatedCount = applyResult.updatedFiles?.length || 0
+            const errorCount = applyResult.errors?.length || 0
+            if (applyResult.updatedFiles?.length) {
+              refreshOpenFiles(applyResult.updatedFiles)
+              chatPanel.addLocalSystemMessage({
+                title: '本地修改已应用',
+                body: errorCount > 0
+                  ? `已成功写入 ${updatedCount} 个文件，另有 ${errorCount} 个文件未应用。`
+                  : `已成功写入 ${updatedCount} 个文件。`,
+                paths: applyResult.updatedFiles.map((item) => item.path),
+              })
+            }
+            if (errorCount > 0 && updatedCount === 0) {
+              throw new Error(applyResult.errors.join('\n'))
+            }
+            if (errorCount > 0) {
+              return `已应用 ${updatedCount} 个文件的修改，另有 ${errorCount} 个文件失败`
+            }
+            return `已应用 ${updatedCount} 个文件的修改`
+          }
+          preview.onCancel = async () => '已取消本地应用'
+        }
+
+        streamHandle.finish({
+          ...result,
+          mode: resolvedMode,
+          execution_summary: mergeExecutionSummary(result.execution_summary, [...localActivities, ...remoteActivities], extraSteps),
+          preview,
+        })
+
         if (result.quota_remaining_tokens != null) {
           const quota = await getMyQuota().catch(() => null)
           if (quota) {
@@ -282,7 +500,9 @@ async function handleSend(question) {
           }
         }
       },
-      onError: (err) => streamHandle.error(err.message || latestActivityText || '请求失败'),
+      onError: (err) => {
+        streamHandle.error(err.message || '请求失败')
+      },
     })
   } catch (err) {
     if (streamHandle) {
@@ -329,6 +549,8 @@ chatPanel.setAddActiveFileHandler(() => {
   if (next.has(current)) next.delete(current)
   else next.add(current)
   chatPanel.setContextFiles([...next])
+})
+chatPanel.setContextFilesChangeHandler(() => {
   updateRepoMap()
 })
 
@@ -400,9 +622,9 @@ document.getElementById('save-server-config-btn').addEventListener('click', asyn
   chatPanel.setSettingsMeta(`当前服务端：${payload.baseUrl}`)
 })
 
-document.addEventListener('keydown', (e) => {
-  if (e.ctrlKey && e.key === 'o') {
-    e.preventDefault()
+document.addEventListener('keydown', (event) => {
+  if (event.ctrlKey && event.key === 'o') {
+    event.preventDefault()
     openFolder()
   }
 })

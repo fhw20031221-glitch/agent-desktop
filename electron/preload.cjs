@@ -8,8 +8,14 @@ contextBridge.exposeInMainWorld('agentApi', {
     readProjectFile(projectPath) {
       return ipcRenderer.invoke('workspace:readProjectFile', projectPath)
     },
-    searchProject(query, limit = 6) {
+    searchProject(query, limit = 8) {
       return ipcRenderer.invoke('workspace:searchProject', { query, limit })
+    },
+    previewEditPlan(payload) {
+      return ipcRenderer.invoke('workspace:previewEditPlan', payload)
+    },
+    applyEditPlan(payload) {
+      return ipcRenderer.invoke('workspace:applyEditPlan', payload)
     },
   },
 

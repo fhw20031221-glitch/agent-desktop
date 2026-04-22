@@ -692,6 +692,11 @@ html, body {
   border-radius: 12px 12px 12px 4px;
 }
 
+.message.system {
+  background: rgba(0, 122, 204, 0.12);
+  border-color: rgba(0, 122, 204, 0.28);
+}
+
 /* AI 消息内的 markdown */
 .message.assistant p { margin: 4px 0; }
 .message.assistant h1, .message.assistant h2, .message.assistant h3 {
@@ -734,15 +739,15 @@ html, body {
 
 .message.assistant strong { color: var(--text-bright); }
 
-/* 思考过程折叠 */
-.thinking-block {
+/* 执行摘要块 */
+.summary-block {
   margin: 8px 0;
   border-left: 3px solid var(--accent);
   border-radius: 4px;
   overflow: hidden;
 }
 
-.thinking-header {
+.summary-header {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -753,12 +758,15 @@ html, body {
   color: var(--accent);
   font-weight: 600;
   user-select: none;
+  width: 100%;
+  border: none;
+  text-align: left;
 }
 
-.thinking-header i { font-size: 10px; transition: transform 0.15s; }
-.thinking-header.open i { transform: rotate(90deg); }
+.summary-header i { font-size: 10px; transition: transform 0.15s; }
+.summary-header.open i { transform: rotate(90deg); }
 
-.thinking-body {
+.summary-body {
   display: none;
   padding: 8px 10px;
   background: rgba(0, 0, 0, 0.15);
@@ -767,22 +775,197 @@ html, body {
   color: var(--text-secondary);
 }
 
-.thinking-body.open { display: block; }
+.summary-body.open { display: block; }
 
-.thinking-step {
-  padding: 2px 0;
+.summary-step {
+  padding: 5px 0;
   display: flex;
   gap: 8px;
 }
 
-.thinking-step .step-icon {
+.summary-step-icon {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  margin-top: 5px;
   flex-shrink: 0;
+}
+
+.summary-step-icon.done { background: #3fb950; }
+.summary-step-icon.running { background: var(--text-warning); }
+.summary-step-icon.error { background: var(--text-error); }
+
+.summary-step-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.summary-step-title {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--text-primary);
+}
+
+.summary-step-phase {
+  color: var(--text-accent);
+  text-transform: uppercase;
+  font-size: 10px;
+  letter-spacing: 0.35px;
+}
+
+.summary-step-detail {
+  margin-top: 2px;
+  color: var(--text-secondary);
+}
+
+.next-actions {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.next-actions-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+}
+
+.next-actions-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.next-action-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
   font-size: 11px;
 }
 
-.thinking-step .step-icon.done { color: #3fb950; }
-.thinking-step .step-icon.running { color: var(--text-warning); }
-.thinking-step .step-icon.error { color: var(--text-error); }
+.preview-card {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.15);
+  overflow: hidden;
+}
+
+.preview-card-header {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.preview-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+
+.preview-meta {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.preview-file-list {
+  list-style: none;
+  margin: 0;
+  padding: 10px 12px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preview-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.preview-file.ready .preview-file-status {
+  color: #3fb950;
+}
+
+.preview-file.error .preview-file-status {
+  color: var(--text-error);
+}
+
+.preview-file.unchanged .preview-file-status {
+  color: var(--text-secondary);
+}
+
+.preview-file-path {
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.preview-file-status {
+  flex-shrink: 0;
+  text-align: right;
+}
+
+.preview-diff {
+  margin: 10px 12px 0;
+  max-height: 280px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #151515;
+}
+
+.preview-diff code {
+  display: block;
+  padding: 12px;
+  white-space: pre;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.preview-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px;
+}
+
+.preview-note {
+  margin: 10px 12px 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.preview-note.applied {
+  color: #3fb950;
+}
+
+.preview-note.failed {
+  color: var(--text-error);
+}
+
+.message-stats {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.message-hint {
+  color: var(--text-secondary);
+}
 
 /* 输入区域 */
 .chat-input-area {

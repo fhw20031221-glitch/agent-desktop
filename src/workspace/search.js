@@ -1,6 +1,6 @@
 import { dedupePaths } from './indexer.js'
 
-export async function collectRelevantPaths({ question, activeFile, chatFiles, searchFn, limit = 6 }) {
+export async function collectRelevantPaths({ question, activeFile, chatFiles, searchFn, limit = 8 }) {
   const base = dedupePaths([activeFile, ...(chatFiles || [])])
   const query = String(question || '').trim()
   if (!query) return base

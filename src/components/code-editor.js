@@ -211,6 +211,24 @@ export class CodeEditor {
     return this.activeTab?.language || ''
   }
 
+  hasTab(path) {
+    return this.tabs.some((tab) => tab.path === path)
+  }
+
+  updateTabContent(path, content, language = 'plaintext') {
+    const tab = this.tabs.find((item) => item.path === path)
+    if (!tab) return false
+
+    if (tab.model.getValue() !== content) {
+      tab.model.setValue(content)
+    }
+
+    const monacoLang = MONACO_LANG_MAP[language] || 'plaintext'
+    monaco.editor.setModelLanguage(tab.model, monacoLang)
+    tab.language = language
+    return true
+  }
+
   /** 清空全部标签页 */
   clearTabs() {
     for (const tab of this.tabs) {

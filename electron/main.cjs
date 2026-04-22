@@ -2,6 +2,13 @@ const { app, BrowserWindow, dialog, ipcMain, safeStorage } = require('electron')
 const fs = require('fs/promises')
 const path = require('path')
 const { Agent } = require('undici')
+const {
+  applyBlocksToContent,
+  createUnifiedDiff,
+  decodeUtf8Strict,
+  groupEditsByPath,
+  hashBuffer,
+} = require('./workspace-edit.cjs')
 
 const APP_ROOT = path.resolve(__dirname, '..')
 const DIST_INDEX = path.join(APP_ROOT, 'dist', 'index.html')
@@ -296,7 +303,141 @@ async function scanProjectDirectory(projectRoot, relativeBase = '') {
   return { entries, fileCount, activeFile }
 }
 
-async function searchProject(query, limit = 6) {
+function updateWorkspaceEntry(projectPath, patch = {}) {
+  const normalized = normalizeProjectPath(projectPath)
+  const entry = currentWorkspaceEntries.find((item) => normalizeProjectPath(item.path) === normalized)
+  if (!entry) return
+  Object.assign(entry, patch)
+}
+
+async function loadUtf8ProjectFile(projectPath) {
+  const { normalized, resolved } = ensureInsideProjectRoot(projectPath)
+  const stats = await fs.stat(resolved)
+  if (!stats.isFile()) {
+    throw new Error('目标不是普通文件')
+  }
+  const buffer = await fs.readFile(resolved)
+  const content = decodeUtf8Strict(buffer)
+  return {
+    normalized,
+    resolved,
+    stats,
+    buffer,
+    content,
+  }
+}
+
+async function previewEditPlan(edits = []) {
+  const grouped = groupEditsByPath(edits)
+  const files = []
+
+  for (const [projectPath, blocks] of grouped.entries()) {
+    try {
+      const loaded = await loadUtf8ProjectFile(projectPath)
+      const applied = applyBlocksToContent(loaded.content, blocks)
+      if (!applied.ok) {
+        files.push({
+          path: projectPath,
+          status: 'error',
+          error: applied.error,
+          before: loaded.content,
+          after: loaded.content,
+          baseHash: hashBuffer(loaded.buffer),
+          diffText: '',
+        })
+        continue
+      }
+
+      const changed = applied.before !== applied.after
+      files.push({
+        path: projectPath,
+        status: changed ? 'ready' : 'unchanged',
+        error: '',
+        before: applied.before,
+        after: applied.after,
+        baseHash: hashBuffer(loaded.buffer),
+        diffText: changed ? createUnifiedDiff(projectPath, applied.before, applied.after) : '',
+      })
+    } catch (err) {
+      files.push({
+        path: projectPath,
+        status: 'error',
+        error: err.message || '生成预览失败',
+        before: '',
+        after: '',
+        baseHash: '',
+        diffText: '',
+      })
+    }
+  }
+
+  return {
+    files,
+    readyCount: files.filter((item) => item.status === 'ready').length,
+    errorCount: files.filter((item) => item.status === 'error').length,
+  }
+}
+
+async function applyEditPlan(edits = [], baseHashes = {}) {
+  const grouped = groupEditsByPath(edits)
+  const updatedFiles = []
+  const errors = []
+
+  for (const [projectPath, blocks] of grouped.entries()) {
+    try {
+      const loaded = await loadUtf8ProjectFile(projectPath)
+      const currentHash = hashBuffer(loaded.buffer)
+      const expectedHash = String(baseHashes?.[projectPath] || '')
+      if (!expectedHash) {
+        errors.push(`${projectPath}: 缺少 baseHash，无法确认文件是否已变化。`)
+        continue
+      }
+      if (currentHash !== expectedHash) {
+        errors.push(`${projectPath}: 文件已变化，请重新生成预览后再应用。`)
+        continue
+      }
+
+      const applied = applyBlocksToContent(loaded.content, blocks)
+      if (!applied.ok) {
+        errors.push(`${projectPath}: ${applied.error}`)
+        continue
+      }
+      if (applied.before === applied.after) {
+        continue
+      }
+
+      await fs.writeFile(loaded.resolved, applied.after, 'utf8')
+      const size = Buffer.byteLength(applied.after, 'utf8')
+      const language = detectLanguage(projectPath)
+      const lines = countLines(applied.after)
+      updateWorkspaceEntry(projectPath, {
+        kind: 'file',
+        language,
+        size,
+        lines,
+        has_content: true,
+        summary: '',
+      })
+      updatedFiles.push({
+        path: projectPath,
+        language,
+        content: applied.after,
+        lines,
+        size,
+        summary: '',
+      })
+    } catch (err) {
+      errors.push(`${projectPath}: ${err.message || '应用修改失败'}`)
+    }
+  }
+
+  return {
+    updatedFiles,
+    errors,
+  }
+}
+
+async function searchProject(query, limit = 8) {
   const terms = String(query || '')
     .toLowerCase()
     .match(/[a-zA-Z_][a-zA-Z0-9_./-]{1,}/g) || []
@@ -394,6 +535,8 @@ ipcMain.handle('workspace:readProjectFile', async (_event, projectPath) => {
 })
 
 ipcMain.handle('workspace:searchProject', async (_event, { query, limit }) => searchProject(query, limit))
+ipcMain.handle('workspace:previewEditPlan', async (_event, payload) => previewEditPlan(payload?.edits || []))
+ipcMain.handle('workspace:applyEditPlan', async (_event, payload) => applyEditPlan(payload?.edits || [], payload?.baseHashes || {}))
 
 ipcMain.handle('auth:bootstrap', async () => {
   try {
