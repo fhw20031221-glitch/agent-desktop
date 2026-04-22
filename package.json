@@ -1,0 +1,24 @@
+{
+  "name": "agent-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "desktop:dev": "node ./electron/dev-runner.cjs",
+    "desktop:start": "set AGENT_DESKTOP_USE_DIST=1&& electron ."
+  },
+  "dependencies": {
+    "highlight.js": "^11.9.0",
+    "marked": "^12.0.0",
+    "monaco-editor": "^0.45.0",
+    "split.js": "^1.6.5",
+    "undici": "^7.16.0"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "vite": "^5.4.0"
+  }
+}

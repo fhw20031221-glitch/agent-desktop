@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Desktop</title>
+  <meta name="description" content="本地工作区 + 远程 Agent 服务的桌面客户端" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@vscode/codicons@0.0.35/dist/codicon.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <header id="titlebar">
+    <div class="titlebar-left">
+      <span class="logo">⚡ Agent Desktop</span>
+      <button id="open-folder-btn" class="titlebar-btn" title="打开文件夹">
+        <i class="codicon codicon-folder-opened"></i>
+        <span>打开文件夹</span>
+      </button>
+      <button id="new-session-btn" class="titlebar-btn" title="新建会话">
+        <i class="codicon codicon-add"></i>
+        <span>新建会话</span>
+      </button>
+    </div>
+    <div class="titlebar-center">
+      <span id="project-name" class="project-name">未加载项目</span>
+    </div>
+    <div class="titlebar-right">
+      <span id="auth-status" class="status-badge loading">
+        <i class="codicon codicon-person"></i>
+        <span>未登录</span>
+      </span>
+      <button id="login-btn" class="titlebar-btn" title="登录">
+        <i class="codicon codicon-account"></i>
+        <span>登录</span>
+      </button>
+      <button id="logout-btn" class="titlebar-btn" title="退出登录">
+        <i class="codicon codicon-sign-out"></i>
+        <span>退出</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="workspace">
+    <section id="panel-sidebar" class="panel">
+      <div class="panel-header">
+        <span class="panel-title">
+          <i class="codicon codicon-files"></i> 资源管理器
+        </span>
+      </div>
+      <div id="file-tree" class="file-tree-container">
+        <div class="empty-state">
+          <i class="codicon codicon-folder-opened"></i>
+          <p>点击「打开文件夹」加载本地项目</p>
+          <p class="hint">工作区只保留在本机，服务端只接收本轮上下文。</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-editor" class="panel">
+      <div id="tab-bar" class="tab-bar">
+        <div class="tab-list" id="tab-list"></div>
+      </div>
+      <div id="editor-container" class="editor-container">
+        <div class="welcome-screen">
+          <div class="welcome-logo">⚡</div>
+          <h1>Agent Desktop</h1>
+          <p>本地工作区与远程 Agent 服务分离的桌面客户端</p>
+          <div class="welcome-actions">
+            <button id="welcome-open-btn" class="welcome-btn">
+              <i class="codicon codicon-folder-opened"></i> 打开文件夹开始
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="panel-chat" class="panel">
+      <div class="panel-header">
+        <span class="panel-title">
+          <i class="codicon codicon-comment-discussion"></i> Agent
+        </span>
+        <div class="panel-actions">
+          <button id="clear-chat-btn" class="icon-btn" title="清空对话">
+            <i class="codicon codicon-clear-all"></i>
+          </button>
+          <button id="settings-btn" class="icon-btn" title="设置">
+            <i class="codicon codicon-settings-gear"></i>
+          </button>
+        </div>
+      </div>
+
+      <div id="settings-panel" class="settings-panel hidden">
+        <label class="setting-item">
+          <span>服务端地址</span>
+          <input id="server-url-input" class="setting-select" type="text" placeholder="https://localhost:8443" />
+        </label>
+        <label class="setting-item checkbox-item">
+          <input id="allow-insecure-tls" type="checkbox" />
+          <span>允许不安全 TLS（仅开发）</span>
+        </label>
+        <button id="save-server-config-btn" class="mini-btn" type="button">保存连接设置</button>
+        <div id="settings-meta" class="setting-meta">未读取连接配置。</div>
+
+        <div class="context-files-panel">
+          <div class="context-files-header">
+            <span class="setting-label">In-Chat Files</span>
+            <div class="context-files-actions">
+              <button id="add-active-file-btn" class="mini-btn" type="button">加入当前文件</button>
+              <button id="clear-context-files-btn" class="mini-btn" type="button">清空</button>
+            </div>
+          </div>
+          <div id="context-files" class="context-files"></div>
+        </div>
+
+        <div class="repo-map-toolbar">
+          <button id="repo-map-btn" class="mini-btn" type="button">查看 Repo Map</button>
+        </div>
+        <div id="repo-map-panel" class="repo-map-panel hidden">
+          <pre id="repo-map-content">尚未生成 repo-map。</pre>
+        </div>
+      </div>
+
+      <div id="chat-messages" class="chat-messages">
+        <div class="chat-welcome">
+          <i class="codicon codicon-hubot"></i>
+          <p>你好，我是远程 Agent。</p>
+          <p class="hint">请先登录，然后打开项目并开始提问。</p>
+        </div>
+      </div>
+
+      <div class="chat-input-area">
+        <div class="input-wrapper">
+          <textarea id="chat-input" placeholder="输入问题，例如：分析这个项目的核心架构..." rows="2"></textarea>
+          <button id="send-btn" class="send-btn" title="发送 (Enter)">
+            <i class="codicon codicon-send"></i>
+          </button>
+        </div>
+        <div class="input-hint">
+          <span>Enter 发送 · Shift+Enter 换行</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer id="statusbar">
+    <div class="statusbar-left">
+      <span id="status-file-count" class="status-item">
+        <i class="codicon codicon-file"></i> 0 个文件
+      </span>
+      <span id="status-language" class="status-item">
+        <i class="codicon codicon-symbol-keyword"></i> —
+      </span>
+      <span id="status-cursor" class="status-item">Ln 1, Col 1</span>
+    </div>
+    <div class="statusbar-right">
+      <span id="status-mode" class="status-item accent">
+        <i class="codicon codicon-device-desktop"></i> Desktop Workspace
+      </span>
+      <span id="status-user" class="status-item">未登录</span>
+    </div>
+  </footer>
+
+  <div id="auth-dialog" class="auth-dialog hidden">
+    <div class="auth-card">
+      <div class="auth-card-header">
+        <h2>登录 / 注册</h2>
+        <button id="auth-cancel-btn" class="icon-btn" title="关闭">
+          <i class="codicon codicon-close"></i>
+        </button>
+      </div>
+      <label class="setting-item">
+        <span>用户名</span>
+        <input id="auth-username" class="setting-select" type="text" placeholder="例如 alice" />
+      </label>
+      <label class="setting-item">
+        <span>密码</span>
+        <input id="auth-password" class="setting-select" type="password" placeholder="至少 6 位" />
+      </label>
+      <label class="setting-item">
+        <span>邮箱（可选）</span>
+        <input id="auth-email" class="setting-select" type="email" placeholder="demo@example.com" />
+      </label>
+      <div id="auth-feedback" class="setting-meta">支持用户名 + 密码登录，邮箱可为空。</div>
+      <div class="auth-actions">
+        <button id="auth-login-btn" class="welcome-btn" type="button">登录</button>
+        <button id="auth-register-btn" class="mini-btn" type="button">注册</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
