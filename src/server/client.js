@@ -1,4 +1,4 @@
-import { desktopAuth, desktopChat } from '../lib/desktop-api.js'
+import { desktopAdmin, desktopAuth, desktopChat } from '../lib/desktop-api.js'
 
 export async function bootstrapAuth() {
   return desktopAuth().bootstrap()
@@ -40,6 +40,10 @@ export async function getMyQuota() {
   return desktopChat().getQuota()
 }
 
+export async function listModels() {
+  return desktopChat().listModels()
+}
+
 export function startAskStream({ sessionId, payload, onActivity, onPartialResponse, onDone, onError }) {
   return desktopChat().startAskStream({
     sessionId,
@@ -49,4 +53,36 @@ export function startAskStream({ sessionId, payload, onActivity, onPartialRespon
     onDone,
     onError,
   })
+}
+
+export async function listAdminUsers() {
+  return desktopAdmin().listUsers()
+}
+
+export async function setUserQuotaLimit(payload) {
+  return desktopAdmin().setUserQuotaLimit(payload)
+}
+
+export async function setUserRemainingQuota(payload) {
+  return desktopAdmin().setUserRemainingQuota(payload)
+}
+
+export async function updateUserStatus(payload) {
+  return desktopAdmin().updateUserStatus(payload)
+}
+
+export async function listAdminModels() {
+  return desktopAdmin().listModels()
+}
+
+export async function createAdminModel(payload) {
+  return desktopAdmin().createModel(payload)
+}
+
+export async function updateAdminModel(payload) {
+  return desktopAdmin().updateModel(payload)
+}
+
+export async function deleteAdminModel(modelId) {
+  return desktopAdmin().deleteModel(modelId)
 }

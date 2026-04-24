@@ -7,15 +7,18 @@ const {
   createUnifiedDiff,
   decodeUtf8Strict,
   groupEditsByPath,
+  hashText,
   hashBuffer,
+  NEW_FILE_BASE_HASH,
 } = require('./workspace-edit.cjs')
 
 const APP_ROOT = path.resolve(__dirname, '..')
 const DIST_INDEX = path.join(APP_ROOT, 'dist', 'index.html')
 const USE_DIST = process.env.AGENT_DESKTOP_USE_DIST === '1' || app.isPackaged
 const IS_DEV = !USE_DIST
+const FIXED_SERVER_URL = 'http://124.221.83.225:18000'
 const DEFAULT_SERVER_CONFIG = {
-  baseUrl: 'https://localhost:8443',
+  baseUrl: FIXED_SERVER_URL,
   allowInsecureTls: false,
 }
 
@@ -87,6 +90,7 @@ let currentWorkspaceEntries = []
 let currentProjectName = ''
 let accessToken = ''
 const streamControllers = new Map()
+const applyHistory = []
 
 function userDataPath(filename) {
   return path.join(app.getPath('userData'), filename)
@@ -145,20 +149,11 @@ async function writeJson(filePath, payload) {
 }
 
 async function getServerConfig() {
-  const configPath = userDataPath('config.json')
-  return {
-    ...DEFAULT_SERVER_CONFIG,
-    ...(await safeReadJson(configPath, {})),
-  }
+  return { ...DEFAULT_SERVER_CONFIG }
 }
 
 async function saveServerConfig(payload) {
-  const next = {
-    baseUrl: String(payload?.baseUrl || DEFAULT_SERVER_CONFIG.baseUrl).trim() || DEFAULT_SERVER_CONFIG.baseUrl,
-    allowInsecureTls: Boolean(payload?.allowInsecureTls),
-  }
-  await writeJson(userDataPath('config.json'), next)
-  return next
+  return { ...DEFAULT_SERVER_CONFIG }
 }
 
 async function loadRefreshToken() {
@@ -187,7 +182,7 @@ async function clearRefreshToken() {
 function getFetchDispatcher(allowInsecureTls) {
   return new Agent({
     connect: {
-      rejectUnauthorized: !allowInsecureTls,
+      rejectUnauthorized: false,
     },
   })
 }
@@ -306,24 +301,55 @@ async function scanProjectDirectory(projectRoot, relativeBase = '') {
 function updateWorkspaceEntry(projectPath, patch = {}) {
   const normalized = normalizeProjectPath(projectPath)
   const entry = currentWorkspaceEntries.find((item) => normalizeProjectPath(item.path) === normalized)
-  if (!entry) return
-  Object.assign(entry, patch)
+  if (entry) {
+    Object.assign(entry, patch)
+    return
+  }
+  currentWorkspaceEntries.push({
+    path: normalized,
+    kind: 'file',
+    language: patch.language || detectLanguage(normalized),
+    size: patch.size || 0,
+    lines: patch.lines || 0,
+    has_content: Boolean(patch.has_content ?? true),
+    summary: patch.summary || '',
+  })
+}
+
+function removeWorkspaceEntry(projectPath) {
+  const normalized = normalizeProjectPath(projectPath)
+  currentWorkspaceEntries = currentWorkspaceEntries.filter((item) => normalizeProjectPath(item.path) !== normalized)
 }
 
 async function loadUtf8ProjectFile(projectPath) {
   const { normalized, resolved } = ensureInsideProjectRoot(projectPath)
-  const stats = await fs.stat(resolved)
-  if (!stats.isFile()) {
-    throw new Error('目标不是普通文件')
-  }
-  const buffer = await fs.readFile(resolved)
-  const content = decodeUtf8Strict(buffer)
-  return {
-    normalized,
-    resolved,
-    stats,
-    buffer,
-    content,
+  try {
+    const stats = await fs.stat(resolved)
+    if (!stats.isFile()) {
+      throw new Error('目标不是普通文件')
+    }
+    const buffer = await fs.readFile(resolved)
+    const content = decodeUtf8Strict(buffer)
+    return {
+      normalized,
+      resolved,
+      stats,
+      buffer,
+      content,
+      exists: true,
+    }
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return {
+        normalized,
+        resolved,
+        stats: null,
+        buffer: null,
+        content: '',
+        exists: false,
+      }
+    }
+    throw err
   }
 }
 
@@ -334,7 +360,7 @@ async function previewEditPlan(edits = []) {
   for (const [projectPath, blocks] of grouped.entries()) {
     try {
       const loaded = await loadUtf8ProjectFile(projectPath)
-      const applied = applyBlocksToContent(loaded.content, blocks)
+      const applied = applyBlocksToContent(loaded.content, blocks, { fileExists: loaded.exists })
       if (!applied.ok) {
         files.push({
           path: projectPath,
@@ -342,8 +368,9 @@ async function previewEditPlan(edits = []) {
           error: applied.error,
           before: loaded.content,
           after: loaded.content,
-          baseHash: hashBuffer(loaded.buffer),
+          baseHash: loaded.exists ? hashBuffer(loaded.buffer) : NEW_FILE_BASE_HASH,
           diffText: '',
+          existsBefore: loaded.exists,
         })
         continue
       }
@@ -355,8 +382,9 @@ async function previewEditPlan(edits = []) {
         error: '',
         before: applied.before,
         after: applied.after,
-        baseHash: hashBuffer(loaded.buffer),
+        baseHash: loaded.exists ? hashBuffer(loaded.buffer) : NEW_FILE_BASE_HASH,
         diffText: changed ? createUnifiedDiff(projectPath, applied.before, applied.after) : '',
+        existsBefore: loaded.exists,
       })
     } catch (err) {
       files.push({
@@ -367,6 +395,7 @@ async function previewEditPlan(edits = []) {
         after: '',
         baseHash: '',
         diffText: '',
+        existsBefore: false,
       })
     }
   }
@@ -382,11 +411,15 @@ async function applyEditPlan(edits = [], baseHashes = {}) {
   const grouped = groupEditsByPath(edits)
   const updatedFiles = []
   const errors = []
+  const historyEntry = {
+    id: `apply-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    files: [],
+  }
 
   for (const [projectPath, blocks] of grouped.entries()) {
     try {
       const loaded = await loadUtf8ProjectFile(projectPath)
-      const currentHash = hashBuffer(loaded.buffer)
+      const currentHash = loaded.exists ? hashBuffer(loaded.buffer) : NEW_FILE_BASE_HASH
       const expectedHash = String(baseHashes?.[projectPath] || '')
       if (!expectedHash) {
         errors.push(`${projectPath}: 缺少 baseHash，无法确认文件是否已变化。`)
@@ -397,7 +430,7 @@ async function applyEditPlan(edits = [], baseHashes = {}) {
         continue
       }
 
-      const applied = applyBlocksToContent(loaded.content, blocks)
+      const applied = applyBlocksToContent(loaded.content, blocks, { fileExists: loaded.exists })
       if (!applied.ok) {
         errors.push(`${projectPath}: ${applied.error}`)
         continue
@@ -406,6 +439,7 @@ async function applyEditPlan(edits = [], baseHashes = {}) {
         continue
       }
 
+      await fs.mkdir(path.dirname(loaded.resolved), { recursive: true })
       await fs.writeFile(loaded.resolved, applied.after, 'utf8')
       const size = Buffer.byteLength(applied.after, 'utf8')
       const language = detectLanguage(projectPath)
@@ -417,6 +451,15 @@ async function applyEditPlan(edits = [], baseHashes = {}) {
         lines,
         has_content: true,
         summary: '',
+      })
+      historyEntry.files.push({
+        path: projectPath,
+        resolved: loaded.resolved,
+        existedBefore: loaded.exists,
+        beforeContent: loaded.content,
+        beforeHash: currentHash,
+        afterContent: applied.after,
+        afterHash: hashText(applied.after),
       })
       updatedFiles.push({
         path: projectPath,
@@ -431,9 +474,85 @@ async function applyEditPlan(edits = [], baseHashes = {}) {
     }
   }
 
+  if (historyEntry.files.length) {
+    applyHistory.push(historyEntry)
+  }
+
   return {
     updatedFiles,
     errors,
+    historyId: historyEntry.files.length ? historyEntry.id : '',
+  }
+}
+
+async function undoApply(historyId = '') {
+  const latest = applyHistory[applyHistory.length - 1]
+  if (!latest) {
+    throw new Error('当前没有可撤销的本地修改。')
+  }
+  if (historyId && latest.id !== historyId) {
+    throw new Error('当前只能撤销最近一次应用的修改。')
+  }
+
+  const updatedFiles = []
+  const removedPaths = []
+  const errors = []
+
+  for (const entry of [...latest.files].reverse()) {
+    try {
+      const existsNow = await fs.stat(entry.resolved).then((stats) => stats.isFile()).catch((err) => {
+        if (err?.code === 'ENOENT') return false
+        throw err
+      })
+      if (!existsNow) {
+        throw new Error('文件已不存在，无法撤销。')
+      }
+      const currentBuffer = await fs.readFile(entry.resolved)
+      const currentHash = hashBuffer(currentBuffer)
+      if (currentHash !== entry.afterHash) {
+        throw new Error('文件已在应用后被修改，无法安全撤销。')
+      }
+
+      if (entry.existedBefore) {
+        await fs.writeFile(entry.resolved, entry.beforeContent, 'utf8')
+        const language = detectLanguage(entry.path)
+        const lines = countLines(entry.beforeContent)
+        const size = Buffer.byteLength(entry.beforeContent, 'utf8')
+        updateWorkspaceEntry(entry.path, {
+          kind: 'file',
+          language,
+          size,
+          lines,
+          has_content: true,
+          summary: '',
+        })
+        updatedFiles.push({
+          path: entry.path,
+          language,
+          content: entry.beforeContent,
+          lines,
+          size,
+          summary: '',
+        })
+      } else {
+        await fs.rm(entry.resolved, { force: true })
+        removeWorkspaceEntry(entry.path)
+        removedPaths.push(entry.path)
+      }
+    } catch (err) {
+      errors.push(`${entry.path}: ${err.message || '撤销失败'}`)
+    }
+  }
+
+  if (errors.length === 0) {
+    applyHistory.pop()
+  }
+
+  return {
+    updatedFiles,
+    removedPaths,
+    errors,
+    historyId: latest.id,
   }
 }
 
@@ -477,12 +596,19 @@ async function searchProject(query, limit = 8) {
 
 async function createMainWindow() {
   mainWindow = new BrowserWindow({
+    icon: path.join(__dirname, 'icon.png'),
     width: 1600,
     height: 980,
     minWidth: 1180,
     minHeight: 720,
     backgroundColor: '#1e1e1e',
     autoHideMenuBar: true,
+    titleBarStyle: 'hidden',
+    titleBarOverlay: {
+      color: '#323233',
+      symbolColor: '#cccccc',
+      height: 36
+    },
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -499,6 +625,16 @@ async function createMainWindow() {
 
 ipcMain.handle('settings:getServerConfig', async () => getServerConfig())
 ipcMain.handle('settings:saveServerConfig', async (_event, payload) => saveServerConfig(payload))
+
+ipcMain.handle('theme:set', async (_event, isDark) => {
+  if (mainWindow) {
+    mainWindow.setTitleBarOverlay({
+      color: isDark ? '#323233' : '#dddddd',
+      symbolColor: isDark ? '#cccccc' : '#333333'
+    })
+  }
+  return { status: 'ok' }
+})
 
 ipcMain.handle('workspace:openProject', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
@@ -537,6 +673,7 @@ ipcMain.handle('workspace:readProjectFile', async (_event, projectPath) => {
 ipcMain.handle('workspace:searchProject', async (_event, { query, limit }) => searchProject(query, limit))
 ipcMain.handle('workspace:previewEditPlan', async (_event, payload) => previewEditPlan(payload?.edits || []))
 ipcMain.handle('workspace:applyEditPlan', async (_event, payload) => applyEditPlan(payload?.edits || [], payload?.baseHashes || {}))
+ipcMain.handle('workspace:undoApply', async (_event, payload) => undoApply(payload?.historyId || ''))
 
 ipcMain.handle('auth:bootstrap', async () => {
   try {
@@ -594,6 +731,74 @@ ipcMain.handle('chat:getMessages', async (_event, sessionId) => {
 ipcMain.handle('chat:getQuota', async () => {
   await ensureAuthorized()
   return performJsonRequest('/quota/me', { auth: true })
+})
+
+ipcMain.handle('chat:listModels', async () => {
+  await ensureAuthorized()
+  return performJsonRequest('/models', { auth: true })
+})
+
+ipcMain.handle('admin:listUsers', async () => {
+  await ensureAuthorized()
+  return performJsonRequest('/admin/users', { auth: true })
+})
+
+ipcMain.handle('admin:setUserQuotaLimit', async (_event, { userId, monthlyTokenLimit }) => {
+  await ensureAuthorized()
+  return performJsonRequest(`/admin/users/${userId}/quota-limit`, {
+    method: 'PATCH',
+    auth: true,
+    body: { monthly_token_limit: Number(monthlyTokenLimit) },
+  })
+})
+
+ipcMain.handle('admin:setUserRemainingQuota', async (_event, { userId, remainingTokens, reason }) => {
+  await ensureAuthorized()
+  return performJsonRequest(`/admin/users/${userId}/remaining-quota`, {
+    method: 'PATCH',
+    auth: true,
+    body: { remaining_tokens: Number(remainingTokens), reason: reason || '' },
+  })
+})
+
+ipcMain.handle('admin:updateUserStatus', async (_event, { userId, status }) => {
+  await ensureAuthorized()
+  return performJsonRequest(`/admin/users/${userId}/status`, {
+    method: 'PATCH',
+    auth: true,
+    body: { status },
+  })
+})
+
+ipcMain.handle('admin:listModels', async () => {
+  await ensureAuthorized()
+  return performJsonRequest('/admin/models', { auth: true })
+})
+
+ipcMain.handle('admin:createModel', async (_event, payload) => {
+  await ensureAuthorized()
+  return performJsonRequest('/admin/models', {
+    method: 'POST',
+    auth: true,
+    body: payload,
+  })
+})
+
+ipcMain.handle('admin:updateModel', async (_event, { modelId, patch }) => {
+  await ensureAuthorized()
+  return performJsonRequest(`/admin/models/${modelId}`, {
+    method: 'PATCH',
+    auth: true,
+    body: patch,
+  })
+})
+
+ipcMain.handle('admin:deleteModel', async (_event, modelId) => {
+  await ensureAuthorized()
+  return performJsonRequest(`/admin/models/${modelId}`, {
+    method: 'DELETE',
+    auth: true,
+  })
 })
 
 ipcMain.handle('chat:startAskStream', async (_event, { streamId, sessionId, payload }) => {

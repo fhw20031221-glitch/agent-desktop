@@ -17,3 +17,7 @@ export function desktopAuth() {
 export function desktopChat() {
   return getDesktopApi().chat
 }
+
+export function desktopAdmin() {
+  return getDesktopApi().admin
+}

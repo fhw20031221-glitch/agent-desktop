@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Agent Desktop</title>
+  <title>Ringo</title>
   <meta name="description" content="本地工作区 + 远程 Agent 服务的桌面客户端" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@vscode/codicons@0.0.35/dist/codicon.css" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -12,7 +12,13 @@
 <body>
   <header id="titlebar">
     <div class="titlebar-left">
-      <span class="logo">⚡ Agent Desktop</span>
+      <span class="logo">
+        <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" style="vertical-align: text-bottom; margin-right: 4px;">
+          <path d="M12 20.94c1.5 0 2.75 1.06 4 1.06 3 0 6-8 6-12.22A4.91 4.91 0 0 0 17 5c-2.22 0-4 1.44-5 2-1-.56-2.78-2-5-2a4.9 4.9 0 0 0-5 4.78C2 14 5 22 8 22c1.25 0 2.5-1.06 4-1.06Z" />
+          <path d="M10 2c1 .5 2 2 2 5" />
+        </svg>
+        Ringo
+      </span>
       <button id="open-folder-btn" class="titlebar-btn" title="打开文件夹">
         <i class="codicon codicon-folder-opened"></i>
         <span>打开文件夹</span>
@@ -26,6 +32,13 @@
       <span id="project-name" class="project-name">未加载项目</span>
     </div>
     <div class="titlebar-right">
+      <button id="theme-toggle-btn" class="titlebar-btn" title="切换主题">
+        <i class="codicon codicon-color-mode"></i>
+      </button>
+      <button id="admin-btn" class="titlebar-btn hidden" title="管理员">
+        <i class="codicon codicon-shield"></i>
+        <span>管理</span>
+      </button>
       <span id="auth-status" class="status-badge loading">
         <i class="codicon codicon-person"></i>
         <span>未登录</span>
@@ -63,13 +76,86 @@
       </div>
       <div id="editor-container" class="editor-container">
         <div class="welcome-screen">
-          <div class="welcome-logo">⚡</div>
-          <h1>Agent Desktop</h1>
+          <div class="welcome-logo">
+            <svg viewBox="0 0 24 24" width="64" height="64" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 20.94c1.5 0 2.75 1.06 4 1.06 3 0 6-8 6-12.22A4.91 4.91 0 0 0 17 5c-2.22 0-4 1.44-5 2-1-.56-2.78-2-5-2a4.9 4.9 0 0 0-5 4.78C2 14 5 22 8 22c1.25 0 2.5-1.06 4-1.06Z" />
+              <path d="M10 2c1 .5 2 2 2 5" />
+            </svg>
+          </div>
+          <h1>Ringo</h1>
           <p>本地工作区与远程 Agent 服务分离的桌面客户端</p>
           <div class="welcome-actions">
             <button id="welcome-open-btn" class="welcome-btn">
               <i class="codicon codicon-folder-opened"></i> 打开文件夹开始
             </button>
+          </div>
+        </div>
+        <div id="settings-view" class="settings-view" style="display: none;">
+          <div class="settings-view-content">
+            <h2>设置 Settings</h2>
+            <div id="settings-meta" class="setting-meta">服务端地址已固定，当前使用 HTTP 直连。</div>
+
+            <div class="context-files-panel">
+              <div class="context-files-header">
+                <span class="setting-label">In-Chat Files</span>
+                <div class="context-files-actions">
+                  <button id="add-active-file-btn" class="mini-btn" type="button">加入当前文件</button>
+                  <button id="clear-context-files-btn" class="mini-btn" type="button">清空</button>
+                </div>
+              </div>
+              <div id="context-files" class="context-files"></div>
+            </div>
+
+            <div class="repo-map-toolbar">
+              <button id="repo-map-btn" class="mini-btn" type="button">查看 Repo Map</button>
+            </div>
+            <div id="repo-map-panel" class="repo-map-panel hidden">
+              <pre id="repo-map-content">尚未生成 repo-map。</pre>
+            </div>
+          </div>
+        </div>
+        <div id="admin-view" class="settings-view" style="display: none;">
+          <div class="settings-view-content admin-view-content">
+            <div class="admin-view-header">
+              <div>
+                <h2>管理员</h2>
+                <div id="admin-feedback" class="setting-meta"></div>
+              </div>
+              <button id="admin-refresh-btn" class="mini-btn" type="button">
+                <i class="codicon codicon-refresh"></i> 刷新
+              </button>
+            </div>
+
+            <section class="admin-section">
+              <div class="admin-section-header">
+                <span class="setting-label">用户配额</span>
+              </div>
+              <div id="admin-users-table" class="admin-table"></div>
+            </section>
+
+            <section class="admin-section">
+              <div class="admin-section-header">
+                <span class="setting-label">模型配置</span>
+              </div>
+              <div id="admin-models-table" class="admin-table"></div>
+              <form id="admin-model-form" class="admin-model-form">
+                <input id="admin-model-key" class="modern-input" type="text" placeholder="模型标识，例如 deepseek-chat" />
+                <input id="admin-model-name" class="modern-input" type="text" placeholder="展示名" />
+                <input id="admin-model-base-url" class="modern-input" type="text" placeholder="Base URL，例如 https://api.deepseek.com/v1" />
+                <input id="admin-model-upstream" class="modern-input" type="text" placeholder="上游模型名" />
+                <input id="admin-model-api-key-env" class="modern-input" type="text" placeholder="API Key 环境变量名" value="AGENT_SERVER_OPENAI_API_KEY" />
+                <input id="admin-model-max-tokens" class="modern-input" type="number" min="1" value="2048" />
+                <label class="admin-check">
+                  <input id="admin-model-enabled" type="checkbox" checked />
+                  启用
+                </label>
+                <label class="admin-check">
+                  <input id="admin-model-default" type="checkbox" />
+                  默认
+                </label>
+                <button class="modern-submit-btn" type="submit">新增模型</button>
+              </form>
+            </section>
           </div>
         </div>
       </div>
@@ -90,37 +176,6 @@
         </div>
       </div>
 
-      <div id="settings-panel" class="settings-panel hidden">
-        <label class="setting-item">
-          <span>服务端地址</span>
-          <input id="server-url-input" class="setting-select" type="text" placeholder="https://localhost:8443" />
-        </label>
-        <label class="setting-item checkbox-item">
-          <input id="allow-insecure-tls" type="checkbox" />
-          <span>允许不安全 TLS（仅开发）</span>
-        </label>
-        <button id="save-server-config-btn" class="mini-btn" type="button">保存连接设置</button>
-        <div id="settings-meta" class="setting-meta">未读取连接配置。</div>
-
-        <div class="context-files-panel">
-          <div class="context-files-header">
-            <span class="setting-label">In-Chat Files</span>
-            <div class="context-files-actions">
-              <button id="add-active-file-btn" class="mini-btn" type="button">加入当前文件</button>
-              <button id="clear-context-files-btn" class="mini-btn" type="button">清空</button>
-            </div>
-          </div>
-          <div id="context-files" class="context-files"></div>
-        </div>
-
-        <div class="repo-map-toolbar">
-          <button id="repo-map-btn" class="mini-btn" type="button">查看 Repo Map</button>
-        </div>
-        <div id="repo-map-panel" class="repo-map-panel hidden">
-          <pre id="repo-map-content">尚未生成 repo-map。</pre>
-        </div>
-      </div>
-
       <div id="chat-messages" class="chat-messages">
         <div class="chat-welcome">
           <i class="codicon codicon-hubot"></i>
@@ -130,11 +185,17 @@
       </div>
 
       <div class="chat-input-area">
-        <div class="chat-mode-row">
-          <span class="setting-label">模式</span>
-          <div class="mode-switch">
-            <button id="mode-ask-btn" class="mode-btn active" type="button">Ask</button>
-            <button id="mode-code-btn" class="mode-btn" type="button">Code</button>
+        <div class="chat-controls-row">
+          <div class="chat-model-row">
+            <span class="setting-label">模型</span>
+            <select id="model-select" class="setting-select"></select>
+          </div>
+          <div class="chat-mode-row">
+            <span class="setting-label">模式</span>
+            <div class="mode-switch">
+              <button id="mode-ask-btn" class="mode-btn active" type="button">Ask</button>
+              <button id="mode-code-btn" class="mode-btn" type="button">Code</button>
+            </div>
           </div>
         </div>
         <div class="input-wrapper">
@@ -169,29 +230,31 @@
   </footer>
 
   <div id="auth-dialog" class="auth-dialog hidden">
-    <div class="auth-card">
+    <div class="auth-card modern-auth">
       <div class="auth-card-header">
-        <h2>登录 / 注册</h2>
+        <div class="auth-tabs">
+          <button id="tab-login" class="auth-tab active">登录</button>
+          <button id="tab-register" class="auth-tab">注册</button>
+        </div>
         <button id="auth-cancel-btn" class="icon-btn" title="关闭">
           <i class="codicon codicon-close"></i>
         </button>
       </div>
-      <label class="setting-item">
-        <span>用户名</span>
-        <input id="auth-username" class="setting-select" type="text" placeholder="例如 alice" />
-      </label>
-      <label class="setting-item">
-        <span>密码</span>
-        <input id="auth-password" class="setting-select" type="password" placeholder="至少 6 位" />
-      </label>
-      <label class="setting-item">
-        <span>邮箱（可选）</span>
-        <input id="auth-email" class="setting-select" type="email" placeholder="demo@example.com" />
-      </label>
-      <div id="auth-feedback" class="setting-meta">支持用户名 + 密码登录，邮箱可为空。</div>
-      <div class="auth-actions">
-        <button id="auth-login-btn" class="welcome-btn" type="button">登录</button>
-        <button id="auth-register-btn" class="mini-btn" type="button">注册</button>
+      <div class="auth-body">
+        <div class="input-group">
+          <label>用户名</label>
+          <input id="auth-username" class="modern-input" type="text" placeholder="例如 alice" />
+        </div>
+        <div class="input-group">
+          <label>密码</label>
+          <input id="auth-password" class="modern-input" type="password" placeholder="至少 6 位" />
+        </div>
+        <div id="email-group" class="input-group hidden">
+          <label>邮箱 (可选)</label>
+          <input id="auth-email" class="modern-input" type="email" placeholder="demo@example.com" />
+        </div>
+        <div id="auth-feedback" class="auth-feedback"></div>
+        <button id="auth-submit-btn" class="modern-submit-btn" type="button">登录</button>
       </div>
     </div>
   </div>

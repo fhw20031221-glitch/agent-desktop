@@ -1,5 +1,5 @@
 /* ============================================
-   HiRoPE IDE - VS Code Dark+ 风格主题
+   Ringo IDE - Modern Style
    ============================================ */
 
 /* ---------- CSS 变量 ---------- */
@@ -49,6 +49,42 @@
   --tab-height: 36px;
 }
 
+body.light-mode {
+  --bg-primary: #ffffff;
+  --bg-sidebar: #f3f3f3;
+  --bg-editor: #ffffff;
+  --bg-panel: #ffffff;
+  --bg-titlebar: #dddddd;
+  --bg-statusbar: #007acc;
+  --bg-tab-active: #ffffff;
+  --bg-tab-inactive: #ececec;
+  --bg-input: #ffffff;
+  --bg-hover: #e8e8e8;
+  --bg-selection: #0060a0;
+  --bg-chat-user: #e3f2fd;
+  --bg-chat-ai: #f8f9fa;
+
+  --border: #cccccc;
+  --border-light: #dddddd;
+  --border-focus: #007acc;
+
+  --text-primary: #333333;
+  --text-secondary: #666666;
+  --text-bright: #000000;
+}
+
+body.light-mode #statusbar {
+  color: #ffffff;
+}
+
+body.light-mode .status-item i {
+  color: #ffffff;
+}
+
+body.light-mode .titlebar-btn:hover {
+  color: var(--text-primary);
+}
+
 /* ---------- Reset ---------- */
 *, *::before, *::after {
   box-sizing: border-box;
@@ -83,7 +119,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
+  padding: 0 145px 0 12px;
   border-bottom: 1px solid var(--border);
   user-select: none;
   -webkit-app-region: drag;
@@ -104,6 +140,8 @@ html, body {
   font-weight: 700;
   color: var(--text-bright);
   letter-spacing: -0.3px;
+  display: flex;
+  align-items: center;
 }
 
 .titlebar-btn {
@@ -416,9 +454,8 @@ html, body {
 }
 
 .welcome-logo {
-  font-size: 64px;
   margin-bottom: 16px;
-  filter: grayscale(0.3);
+  color: var(--text-secondary);
 }
 
 .welcome-screen h1 {
@@ -454,22 +491,104 @@ html, body {
 
 .welcome-btn:hover { background: var(--accent-hover); }
 
-.welcome-shortcuts {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-width: 360px;
+/* Settings View inside Editor Tab */
+.settings-view {
+  height: 100%;
+  overflow-y: auto;
+  background: var(--bg-editor);
+  color: var(--text-primary);
 }
 
-.shortcut-item {
+.settings-view-content {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 40px 20px;
+}
+
+.settings-view-content h2 {
+  font-size: 24px;
+  margin-bottom: 8px;
+  font-weight: 600;
+  color: var(--text-bright);
+}
+
+.admin-view-content {
+  max-width: 1120px;
+}
+
+.admin-view-header,
+.admin-section-header {
   display: flex;
   align-items: center;
-  gap: 10px;
-  font-size: 13px;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.admin-section {
+  margin-top: 20px;
+}
+
+.admin-table {
+  margin-top: 10px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.admin-grid {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.admin-grid th,
+.admin-grid td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.admin-grid th {
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.admin-grid tbody tr:hover {
+  background: var(--bg-hover);
+}
+
+.admin-actions-cell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.admin-nowrap {
+  white-space: nowrap;
+}
+
+.admin-empty {
+  padding: 16px;
   color: var(--text-secondary);
 }
 
-.shortcut-item i { color: var(--accent); font-size: 16px; width: 20px; text-align: center; }
+.admin-model-form {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.admin-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
 
 /* ---------- 右栏：对话 ---------- */
 #panel-chat {
@@ -478,19 +597,23 @@ html, body {
   background: var(--bg-panel);
 }
 
-/* 设置面板 */
-.settings-panel {
-  padding: 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-sidebar);
-}
-
-.settings-panel.hidden { display: none; }
-
-.chat-mode-row,
 .context-files-panel,
 .repo-map-toolbar {
   margin-bottom: 10px;
+}
+
+.chat-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.chat-model-row,
+.chat-mode-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .setting-label {
@@ -564,6 +687,10 @@ html, body {
   cursor: pointer;
 }
 
+body.light-mode .context-chip {
+  background: rgba(0, 0, 0, 0.04);
+}
+
 .context-chip span {
   max-width: 180px;
   overflow: hidden;
@@ -581,6 +708,10 @@ html, body {
   background: rgba(0, 0, 0, 0.18);
   max-height: 220px;
   overflow: auto;
+}
+
+body.light-mode .repo-map-panel {
+  background: rgba(0, 0, 0, 0.02);
 }
 
 .repo-map-panel pre {
@@ -685,11 +816,16 @@ html, body {
 }
 
 .message.assistant {
-  background: var(--bg-chat-ai);
+  background: transparent;
   color: var(--text-primary);
-  border: 1px solid var(--border);
+  border: none;
   max-width: 100%;
-  border-radius: 12px 12px 12px 4px;
+  padding: 10px 0;
+}
+
+.running-text {
+  color: var(--text-secondary);
+  font-size: 13px;
 }
 
 .message.system {
@@ -713,6 +849,9 @@ html, body {
   border-radius: 3px;
   color: var(--text-accent);
 }
+body.light-mode .message.assistant code {
+  background: rgba(0, 0, 0, 0.06);
+}
 
 .message.assistant pre {
   margin: 8px 0;
@@ -725,7 +864,7 @@ html, body {
   display: block;
   padding: 10px 12px;
   background: #1a1a1a;
-  color: var(--text-primary);
+  color: #cccccc;
   font-size: 12px;
   line-height: 1.5;
 }
@@ -739,61 +878,49 @@ html, body {
 
 .message.assistant strong { color: var(--text-bright); }
 
-/* 执行摘要块 */
+/* 工作链 */
 .summary-block {
   margin: 8px 0;
-  border-left: 3px solid var(--accent);
-  border-radius: 4px;
-  overflow: hidden;
+  color: var(--text-secondary);
 }
 
 .summary-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  background: rgba(0, 122, 204, 0.08);
   cursor: pointer;
   font-size: 12px;
-  color: var(--accent);
+  color: var(--text-secondary);
   font-weight: 600;
   user-select: none;
-  width: 100%;
-  border: none;
-  text-align: left;
+  list-style-position: outside;
 }
 
-.summary-header i { font-size: 10px; transition: transform 0.15s; }
-.summary-header.open i { transform: rotate(90deg); }
+.summary-header::marker {
+  color: var(--text-secondary);
+}
 
 .summary-body {
-  display: none;
-  padding: 8px 10px;
-  background: rgba(0, 0, 0, 0.15);
+  padding: 6px 0 0 2px;
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-secondary);
 }
 
-.summary-body.open { display: block; }
-
 .summary-step {
-  padding: 5px 0;
+  padding: 4px 0;
   display: flex;
   gap: 8px;
 }
 
-.summary-step-icon {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  margin-top: 5px;
+.summary-step-status {
+  margin-top: 1px;
   flex-shrink: 0;
+  width: 42px;
+  font-size: 10px;
+  color: var(--text-secondary);
 }
 
-.summary-step-icon.done { background: #3fb950; }
-.summary-step-icon.running { background: var(--text-warning); }
-.summary-step-icon.error { background: var(--text-error); }
+.summary-step-status.done { color: #3fb950; }
+.summary-step-status.running { color: var(--text-warning); }
+.summary-step-status.error { color: var(--text-error); }
 
 .summary-step-body {
   min-width: 0;
@@ -811,7 +938,7 @@ html, body {
   color: var(--text-accent);
   text-transform: uppercase;
   font-size: 10px;
-  letter-spacing: 0.35px;
+  letter-spacing: 0;
 }
 
 .summary-step-detail {
@@ -849,6 +976,9 @@ html, body {
   color: var(--text-primary);
   font-size: 11px;
 }
+body.light-mode .next-action-chip {
+  background: rgba(0, 0, 0, 0.04);
+}
 
 .preview-card {
   margin-top: 12px;
@@ -857,11 +987,17 @@ html, body {
   background: rgba(0, 0, 0, 0.15);
   overflow: hidden;
 }
+body.light-mode .preview-card {
+  background: rgba(0, 0, 0, 0.02);
+}
 
 .preview-card-header {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.02);
+}
+body.light-mode .preview-card-header {
+  background: rgba(0, 0, 0, 0.02);
 }
 
 .preview-title {
@@ -931,7 +1067,24 @@ html, body {
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 1.5;
-  color: var(--text-primary);
+  color: #cccccc;
+}
+
+.diff-add {
+  display: block;
+  background-color: rgba(63, 185, 80, 0.2);
+  color: #e6ffed;
+}
+
+.diff-remove {
+  display: block;
+  background-color: rgba(248, 81, 73, 0.2);
+  color: #ffeef0;
+}
+
+.diff-meta {
+  display: block;
+  color: #8b949e;
 }
 
 .preview-actions {
@@ -969,15 +1122,17 @@ html, body {
 
 /* 输入区域 */
 .chat-input-area {
-  padding: 10px 12px;
-  border-top: 1px solid var(--border);
+  margin: 0 12px 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
   background: var(--bg-sidebar);
   flex-shrink: 0;
 }
 
 .input-wrapper {
+  position: relative;
   display: flex;
-  gap: 8px;
   align-items: flex-end;
 }
 
@@ -985,11 +1140,11 @@ html, body {
   flex: 1;
   background: var(--bg-input);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: 12px;
   color: var(--text-bright);
   font-family: var(--font-ui);
   font-size: 13px;
-  padding: 8px 12px;
+  padding: 10px 42px 10px 14px;
   resize: none;
   outline: none;
   line-height: 1.5;
@@ -1002,18 +1157,32 @@ html, body {
 .input-wrapper textarea::placeholder { color: var(--text-secondary); }
 
 .send-btn {
-  width: 36px;
-  height: 36px;
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 28px;
+  height: 28px;
   border: none;
-  border-radius: 6px;
+  border-radius: 50%;
   background: var(--accent);
   color: white;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.15s;
+  transition: all 0.15s;
   flex-shrink: 0;
+}
+
+.send-btn i {
+  font-size: 14px;
+}
+
+.send-btn.running {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-error);
+  border-radius: 6px;
 }
 
 .send-btn:hover { background: var(--accent-hover); }
@@ -1048,60 +1217,6 @@ html, body {
   gap: 12px;
 }
 
-.checkbox-item {
-  flex-direction: row;
-  align-items: center;
-  gap: 10px;
-}
-
-.checkbox-item input {
-  width: 16px;
-  height: 16px;
-}
-
-.auth-dialog {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.48);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 50;
-}
-
-.auth-dialog.hidden {
-  display: none;
-}
-
-.auth-card {
-  width: min(460px, calc(100vw - 32px));
-  background: #252526;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
-  padding: 18px;
-}
-
-.auth-card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-}
-
-.auth-card-header h2 {
-  margin: 0;
-  font-size: 18px;
-  color: var(--text-primary);
-}
-
-.auth-actions {
-  display: flex;
-  gap: 10px;
-  justify-content: flex-end;
-  margin-top: 14px;
-}
-
 .status-item {
   display: flex;
   align-items: center;
@@ -1112,6 +1227,137 @@ html, body {
 .status-item.accent { font-weight: 600; }
 
 .status-item i { font-size: 12px; }
+
+/* ---------- 现代 Auth UI ---------- */
+.auth-dialog {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+  backdrop-filter: blur(4px);
+}
+
+.auth-dialog.hidden {
+  display: none;
+}
+
+.modern-auth {
+  width: min(420px, calc(100vw - 32px));
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.4);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.auth-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 24px 0;
+}
+
+.auth-tabs {
+  display: flex;
+  gap: 20px;
+}
+
+.auth-tab {
+  background: none;
+  border: none;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding: 8px 0;
+  cursor: pointer;
+  position: relative;
+  transition: color 0.2s;
+}
+
+.auth-tab:hover {
+  color: var(--text-bright);
+}
+
+.auth-tab.active {
+  color: var(--text-bright);
+}
+
+.auth-tab.active::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--accent);
+  border-radius: 3px 3px 0 0;
+}
+
+.auth-body {
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.input-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.input-group label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.modern-input {
+  width: 100%;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-bright);
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 14px;
+  transition: all 0.2s;
+  outline: none;
+}
+
+.modern-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(0, 122, 204, 0.2);
+}
+
+.modern-submit-btn {
+  margin-top: 8px;
+  width: 100%;
+  padding: 12px;
+  background: var(--accent);
+  color: white;
+  border: none;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.modern-submit-btn:hover {
+  background: var(--accent-hover);
+}
+
+.auth-feedback {
+  font-size: 13px;
+  color: var(--text-error);
+  text-align: center;
+  min-height: 20px;
+}
 
 /* ---------- Split.js 拖拽条 ---------- */
 .gutter {

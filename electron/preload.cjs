@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld('agentApi', {
     applyEditPlan(payload) {
       return ipcRenderer.invoke('workspace:applyEditPlan', payload)
     },
+    undoApply(payload) {
+      return ipcRenderer.invoke('workspace:undoApply', payload)
+    },
   },
 
   auth: {
@@ -38,6 +41,9 @@ contextBridge.exposeInMainWorld('agentApi', {
     saveServerConfig(payload) {
       return ipcRenderer.invoke('settings:saveServerConfig', payload)
     },
+    setTheme(isDark) {
+      return ipcRenderer.invoke('theme:set', isDark)
+    },
   },
 
   chat: {
@@ -52,6 +58,9 @@ contextBridge.exposeInMainWorld('agentApi', {
     },
     getQuota() {
       return ipcRenderer.invoke('chat:getQuota')
+    },
+    listModels() {
+      return ipcRenderer.invoke('chat:listModels')
     },
     startAskStream({ sessionId, payload, onActivity, onPartialResponse, onDone, onError }) {
       const streamId = `stream-${Date.now()}-${Math.random().toString(16).slice(2)}`
@@ -90,6 +99,33 @@ contextBridge.exposeInMainWorld('agentApi', {
           cleanup()
         },
       }
+    },
+  },
+
+  admin: {
+    listUsers() {
+      return ipcRenderer.invoke('admin:listUsers')
+    },
+    setUserQuotaLimit(payload) {
+      return ipcRenderer.invoke('admin:setUserQuotaLimit', payload)
+    },
+    setUserRemainingQuota(payload) {
+      return ipcRenderer.invoke('admin:setUserRemainingQuota', payload)
+    },
+    updateUserStatus(payload) {
+      return ipcRenderer.invoke('admin:updateUserStatus', payload)
+    },
+    listModels() {
+      return ipcRenderer.invoke('admin:listModels')
+    },
+    createModel(payload) {
+      return ipcRenderer.invoke('admin:createModel', payload)
+    },
+    updateModel(payload) {
+      return ipcRenderer.invoke('admin:updateModel', payload)
+    },
+    deleteModel(modelId) {
+      return ipcRenderer.invoke('admin:deleteModel', modelId)
     },
   },
 })

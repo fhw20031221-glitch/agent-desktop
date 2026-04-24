@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "test": "node --test tests/*.test.cjs",
     "desktop:dev": "node ./electron/dev-runner.cjs",
     "desktop:start": "set AGENT_DESKTOP_USE_DIST=1&& electron ."
   },

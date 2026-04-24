@@ -56,7 +56,7 @@ export class CodeEditor {
     this.container = container
     this.tabBar = tabBar
     this.editor = null
-    this.tabs = []         // [{path, name, language, model}]
+    this.tabs = []
     this.activeTab = null
     this.welcomeScreen = container.querySelector('.welcome-screen')
     this._onCursorChange = null
@@ -166,7 +166,20 @@ export class CodeEditor {
     if (!tab) return
 
     this.activeTab = tab
-    this.editor.setModel(tab.model)
+    this.container.querySelectorAll('.settings-view').forEach((el) => {
+      el.style.display = 'none'
+    })
+
+    if (tab.isCustom) {
+      this.editor.setModel(null)
+      this.editorEl.style.display = 'none'
+      if (this.welcomeScreen) this.welcomeScreen.style.display = 'none'
+      tab.element.style.display = ''
+    } else {
+      this.editor.setModel(tab.model)
+      this.editorEl.style.display = 'block'
+      if (this.welcomeScreen) this.welcomeScreen.style.display = 'none'
+    }
 
     // 更新 Tab UI
     this.tabBar.querySelectorAll('.tab-item').forEach(el => {
@@ -180,7 +193,8 @@ export class CodeEditor {
     if (index === -1) return
 
     const tab = this.tabs[index]
-    tab.model.dispose()
+    if (tab.model) tab.model.dispose()
+    if (tab.isCustom && tab.element) tab.element.style.display = 'none'
     this.tabs.splice(index, 1)
 
     // 移除 Tab DOM
@@ -203,7 +217,7 @@ export class CodeEditor {
 
   /** 获取当前激活文件路径 */
   getActivePath() {
-    return this.activeTab?.path || ''
+    return this.activeTab?.isCustom ? '' : this.activeTab?.path || ''
   }
 
   /** 获取当前激活文件语言 */
@@ -229,15 +243,41 @@ export class CodeEditor {
     return true
   }
 
+  openCustomTab(path, name, element) {
+    if (!path || !element) return
+    if (this.welcomeScreen) {
+      this.welcomeScreen.style.display = 'none'
+    }
+
+    let tab = this.tabs.find((item) => item.path === path)
+    if (!tab) {
+      tab = {
+        path,
+        name,
+        language: 'custom',
+        model: null,
+        isCustom: true,
+        element,
+      }
+      this.tabs.push(tab)
+      this._renderTab(tab)
+    } else {
+      tab.name = name
+      tab.element = element
+    }
+    this.activateTab(path)
+  }
+
   /** 清空全部标签页 */
   clearTabs() {
     for (const tab of this.tabs) {
-      tab.model.dispose()
+      if (tab.model) tab.model.dispose()
+      if (tab.isCustom && tab.element) tab.element.style.display = 'none'
     }
     this.tabs = []
     this.activeTab = null
     this.tabBar.innerHTML = ''
-    this.editor.setModel(null)
+    if (this.editor) this.editor.setModel(null)
     this.editorEl.style.display = 'none'
     if (this.welcomeScreen) this.welcomeScreen.style.display = ''
   }
@@ -252,6 +292,25 @@ export class CodeEditor {
       <span class="tab-close"><i class="codicon codicon-close"></i></span>`
     el.title = tab.path
     this.tabBar.appendChild(el)
+  }
+
+  openCustomTab(id, name, element) {
+    if (this.welcomeScreen) this.welcomeScreen.style.display = 'none';
+    this.editorEl.style.display = 'none';
+
+    let tab = this.tabs.find(t => t.path === id);
+    if (!tab) {
+      tab = { path: id, name, isCustom: true, element };
+      this.tabs.push(tab);
+      this._renderTab(tab);
+    }
+    this.activateTab(id);
+  }
+
+  setTheme(isDark) {
+    if (this.editor) {
+      monaco.editor.setTheme(isDark ? 'vs-dark' : 'vs');
+    }
   }
 
   /** 调整编辑器大小（Split.js 拖拽时调用） */

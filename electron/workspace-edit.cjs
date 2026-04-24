@@ -1,5 +1,7 @@
 const crypto = require('crypto')
 
+const NEW_FILE_BASE_HASH = '__new_file__'
+
 function normalizeProjectPath(projectPath) {
   return String(projectPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
 }
@@ -49,6 +51,24 @@ function applySingleBlock(content, search, replace) {
   }
 }
 
+function createFileFromBlocks(blocks = []) {
+  if (!blocks.length) {
+    return { ok: false, error: '没有可用于新建文件的编辑块。', before: '', after: '' }
+  }
+  if (blocks.some((block) => normalizeNewlines(block.search))) {
+    return { ok: false, error: '新建文件只能使用空 SEARCH 编辑块。', before: '', after: '' }
+  }
+  if (blocks.length > 1) {
+    return { ok: false, error: '同一个新文件只允许一个空 SEARCH 编辑块。', before: '', after: '' }
+  }
+  return {
+    ok: true,
+    error: '',
+    before: '',
+    after: normalizeNewlines(String(blocks[0].replace || '')),
+  }
+}
+
 function groupEditsByPath(edits = []) {
   const grouped = new Map()
   for (const raw of edits) {
@@ -66,10 +86,32 @@ function groupEditsByPath(edits = []) {
   return grouped
 }
 
-function applyBlocksToContent(originalText, blocks = []) {
+function applyBlocksToContent(originalText, blocks = [], options = {}) {
+  const fileExists = options.fileExists !== false
   const newline = String(originalText || '').includes('\r\n') ? '\r\n' : '\n'
+  const createMode = !fileExists
+
+  if (createMode) {
+    const created = createFileFromBlocks(blocks)
+    if (!created.ok) return created
+    return {
+      ok: true,
+      error: '',
+      before: '',
+      after: created.after.replace(/\n/g, newline),
+    }
+  }
+
   let current = normalizeNewlines(originalText)
   for (const block of blocks) {
+    if (!normalizeNewlines(block.search)) {
+      return {
+        ok: false,
+        error: '空 SEARCH 仅允许用于新建文件。',
+        before: originalText,
+        after: originalText,
+      }
+    }
     const next = applySingleBlock(current, block.search, block.replace)
     if (next.error) {
       return {
@@ -87,6 +129,10 @@ function applyBlocksToContent(originalText, blocks = []) {
     before: originalText,
     after: current.replace(/\n/g, newline),
   }
+}
+
+function hashText(text) {
+  return hashBuffer(Buffer.from(String(text || ''), 'utf8'))
 }
 
 function formatUnifiedRange(start, count) {
@@ -169,5 +215,7 @@ module.exports = {
   decodeUtf8Strict,
   groupEditsByPath,
   hashBuffer,
+  hashText,
+  NEW_FILE_BASE_HASH,
   normalizeProjectPath,
 }

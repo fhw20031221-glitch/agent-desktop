@@ -48,10 +48,12 @@ export class ChatPanel {
     this.settingsMeta = elements.settingsMeta
     this.modeAskBtn = elements.modeAskBtn
     this.modeCodeBtn = elements.modeCodeBtn
+    this.modelSelect = elements.modelSelect
 
     this.activeFile = ''
     this.chatFiles = []
     this.repoMapText = ''
+    this.models = []
     this.mode = 'ask'
     this.onSend = null
     this.onAddActiveFile = null
@@ -75,7 +77,6 @@ export class ChatPanel {
       this.inputEl.style.height = `${Math.min(this.inputEl.scrollHeight, 120)}px`
     })
     this.clearBtn.addEventListener('click', () => this.reset())
-    this.settingsBtn.addEventListener('click', () => this.settingsPanel.classList.toggle('hidden'))
     this.repoMapBtn.addEventListener('click', () => this.repoMapPanel.classList.toggle('hidden'))
     this.addActiveFileBtn.addEventListener('click', () => this.onAddActiveFile?.())
     this.clearContextFilesBtn.addEventListener('click', () => {
@@ -89,6 +90,10 @@ export class ChatPanel {
 
   setSendHandler(handler) {
     this.onSend = handler
+  }
+
+  setAbortHandler(handler) {
+    this.onAbort = handler
   }
 
   setAddActiveFileHandler(handler) {
@@ -128,6 +133,35 @@ export class ChatPanel {
   setRepoMap(text) {
     this.repoMapText = text || '尚未生成 repo-map。'
     this.repoMapContent.textContent = this.repoMapText
+  }
+
+  setModels(models, selectedModelKey = '') {
+    this.models = Array.isArray(models) ? models : []
+    if (!this.modelSelect) return
+
+    const currentKey = selectedModelKey || this.modelSelect.value || ''
+    const defaultModel = this.models.find((item) => item.is_default) || this.models[0]
+    const nextKey = this.models.some((item) => item.model_key === currentKey)
+      ? currentKey
+      : defaultModel?.model_key || ''
+
+    if (!this.models.length) {
+      this.modelSelect.innerHTML = '<option value="">无可用模型</option>'
+      this.modelSelect.disabled = true
+      return
+    }
+
+    this.modelSelect.disabled = false
+    this.modelSelect.innerHTML = this.models.map((item) => {
+      const label = item.display_name || item.model_key
+      const suffix = item.is_default ? ' 默认' : ''
+      return `<option value="${this._escapeHtml(item.model_key)}">${this._escapeHtml(label + suffix)}</option>`
+    }).join('')
+    this.modelSelect.value = nextKey
+  }
+
+  getSelectedModelKey() {
+    return this.modelSelect?.value || ''
   }
 
   setSettingsMeta(text) {
@@ -195,7 +229,10 @@ export class ChatPanel {
     messageEl._renderState = state
     this._renderMessageState(messageEl)
 
+    this._setRunningState(true)
+
     const finishWithResult = (result, options = {}) => {
+      this._setRunningState(false)
       state.isRunning = false
       state.errorMessage = ''
       state.mode = result?.mode || state.mode
@@ -257,6 +294,7 @@ export class ChatPanel {
       },
       finish: finishWithResult,
       error: (message) => {
+        this._setRunningState(false)
         state.isRunning = false
         state.errorMessage = message || '请求失败'
         state.summaryOpen = true
@@ -265,7 +303,22 @@ export class ChatPanel {
     }
   }
 
+  _setRunningState(isRunning) {
+    this.isRunning = isRunning
+    if (isRunning) {
+      this.sendBtn.classList.add('running')
+      this.sendBtn.innerHTML = '<i class="codicon codicon-debug-stop"></i>'
+    } else {
+      this.sendBtn.classList.remove('running')
+      this.sendBtn.innerHTML = '<i class="codicon codicon-send"></i>'
+    }
+  }
+
   _handleSend() {
+    if (this.isRunning) {
+      this.onAbort?.()
+      return
+    }
     const question = this.inputEl.value.trim()
     if (!question) return
     this.inputEl.value = ''
@@ -346,6 +399,8 @@ export class ChatPanel {
       html.push(`<p>❌ ${this._escapeHtml(state.errorMessage)}</p>`)
     } else if (state.responseText) {
       html.push(this._renderMarkdown(state.responseText))
+    } else if (state.isRunning && !state.steps?.length) {
+      html.push('<div class="running-text">正在处理...</div>')
     }
 
     if (state.nextActions?.length) {
@@ -373,8 +428,8 @@ export class ChatPanel {
   _renderSummaryBlock(steps, isRunning, isOpen = false) {
     const latestTitle = steps[steps.length - 1]?.title || ''
     const headerLabel = isRunning
-      ? `执行中 (${steps.length} 步) — ${latestTitle}`
-      : `执行摘要 (${steps.length} 步)`
+      ? `工作链 (${steps.length} 步) · ${latestTitle}`
+      : `工作链 (${steps.length} 步)`
 
     const stepsHtml = steps.map((step) => {
       const statusClass = step.status === 'done'
@@ -382,9 +437,14 @@ export class ChatPanel {
         : step.status === 'error'
           ? 'error'
           : 'running'
+      const statusLabel = step.status === 'done'
+        ? '完成'
+        : step.status === 'error'
+          ? '失败'
+          : '进行中'
       return `
         <div class="summary-step">
-          <span class="summary-step-icon ${statusClass}"></span>
+          <span class="summary-step-status ${statusClass}">${statusLabel}</span>
           <div class="summary-step-body">
             <div class="summary-step-title">
               <span class="summary-step-phase">${this._escapeHtml(step.phase || '')}</span>
@@ -396,15 +456,14 @@ export class ChatPanel {
     }).join('')
 
     return `
-      <div class="summary-block">
-        <button class="summary-header${isOpen ? ' open' : ''}" data-toggle="summary" type="button">
-          <i class="codicon codicon-chevron-right"></i>
+      <details class="summary-block" data-toggle="summary"${isOpen ? ' open' : ''}>
+        <summary class="summary-header">
           <span>${headerLabel}</span>
-        </button>
-        <div class="summary-body${isOpen ? ' open' : ''}">
+        </summary>
+        <div class="summary-body">
           ${stepsHtml}
         </div>
-      </div>`
+      </details>`
   }
 
   _renderNextActions(actions) {
@@ -446,7 +505,7 @@ export class ChatPanel {
       : ''
 
     const diffText = preview.diffText
-      ? `<pre class="preview-diff"><code>${this._escapeHtml(preview.diffText)}</code></pre>`
+      ? `<pre class="preview-diff"><code>${this._renderDiff(preview.diffText)}</code></pre>`
       : ''
 
     const noteClass = preview.applyError
@@ -457,6 +516,7 @@ export class ChatPanel {
 
     const canApply = !preview.historic && preview.canApply && preview.state !== 'applied' && preview.state !== 'cancelled'
     const canCancel = !preview.historic && preview.state !== 'applied' && preview.state !== 'cancelled'
+    const canUndo = !preview.historic && preview.canUndo && preview.state === 'applied'
 
     return `
       <div class="preview-card">
@@ -468,10 +528,11 @@ export class ChatPanel {
         ${diffText}
         ${note ? `<div class="preview-note ${noteClass}">${this._escapeHtml(note)}</div>` : ''}
         ${preview.historic ? '<div class="preview-note">历史消息不恢复可应用 patch 按钮。</div>' : ''}
-        ${(canApply || canCancel) ? `
+        ${(canApply || canCancel || canUndo) ? `
           <div class="preview-actions">
             ${canCancel ? '<button class="mini-btn" data-preview-action="cancel" type="button">取消</button>' : ''}
             ${canApply ? `<button class="mini-btn active" data-preview-action="apply" type="button">${preview.busy ? '应用中...' : '应用修改'}</button>` : ''}
+            ${canUndo ? `<button class="mini-btn" data-preview-action="undo" type="button">${preview.busy ? '撤销中...' : '撤销本次修改'}</button>` : ''}
           </div>` : ''}
       </div>`
   }
@@ -489,16 +550,13 @@ export class ChatPanel {
   }
 
   _bindSummaryToggle(container) {
-    container.querySelectorAll('[data-toggle="summary"]').forEach((header) => {
-      if (header._bound) return
-      header._bound = true
-      header.addEventListener('click', () => {
-        const isOpen = header.classList.toggle('open')
-        const body = header.nextElementSibling
-        if (body) body.classList.toggle('open', isOpen)
-        const msgEl = header.closest('.message')
+    container.querySelectorAll('[data-toggle="summary"]').forEach((details) => {
+      if (details._bound) return
+      details._bound = true
+      details.addEventListener('toggle', () => {
+        const msgEl = details.closest('.message')
         if (msgEl?._renderState) {
-          msgEl._renderState.summaryOpen = isOpen
+          msgEl._renderState.summaryOpen = details.open
         }
       })
     })
@@ -531,6 +589,20 @@ export class ChatPanel {
             const result = await preview.onCancel(preview)
             preview.state = 'cancelled'
             preview.cancelMessage = result || '已取消应用，本地文件未变化。'
+            this._renderMessageState(messageEl)
+            return
+          }
+
+          if (button.dataset.previewAction === 'undo' && typeof preview.onUndo === 'function') {
+            preview.busy = true
+            preview.applyError = ''
+            this._renderMessageState(messageEl)
+            const result = await preview.onUndo(preview)
+            preview.busy = false
+            preview.state = 'undone'
+            preview.canUndo = false
+            preview.cancelMessage = ''
+            preview.applyMessage = result || '已撤销本次修改。'
             this._renderMessageState(messageEl)
           }
         } catch (err) {
@@ -578,6 +650,22 @@ export class ChatPanel {
     } catch {
       return `<p>${this._escapeHtml(text)}</p>`
     }
+  }
+
+  _renderDiff(text) {
+    if (!text) return ''
+    return text.split('\n').map((line) => {
+      if (line.startsWith('+') && !line.startsWith('+++')) {
+        return `<span class="diff-add">${this._escapeHtml(line)}</span>`
+      }
+      if (line.startsWith('-') && !line.startsWith('---')) {
+        return `<span class="diff-remove">${this._escapeHtml(line)}</span>`
+      }
+      if (line.startsWith('@@') || line.startsWith('---') || line.startsWith('+++')) {
+        return `<span class="diff-meta">${this._escapeHtml(line)}</span>`
+      }
+      return this._escapeHtml(line)
+    }).join('\n')
   }
 
   _escapeHtml(text) {
