@@ -44,12 +44,13 @@ export async function listModels() {
   return desktopChat().listModels()
 }
 
-export function startAskStream({ sessionId, payload, onActivity, onPartialResponse, onDone, onError }) {
+export function startAskStream({ sessionId, payload, onActivity, onPartialResponse, onReasoning, onDone, onError }) {
   return desktopChat().startAskStream({
     sessionId,
     payload,
     onActivity,
     onPartialResponse,
+    onReasoning,
     onDone,
     onError,
   })

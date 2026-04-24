@@ -224,6 +224,9 @@ export class ChatPanel {
       nextActions: [],
       preview: null,
       summaryOpen: true,
+      reasoningText: '',
+      reasoningOpen: false,
+      cancelMessage: '',
       errorMessage: '',
     }
     messageEl._renderState = state
@@ -243,6 +246,9 @@ export class ChatPanel {
       state.nextActions = Array.isArray(result?.next_actions) ? result.next_actions : []
       if (state.steps.length === 0 && Array.isArray(result?.execution_summary?.steps)) {
         state.steps = result.execution_summary.steps
+      }
+      if (typeof result?.reasoning?.content === 'string') {
+        state.reasoningText = result.reasoning.content
       }
 
       const preview = options.preview || result?.preview || null
@@ -292,7 +298,18 @@ export class ChatPanel {
         state.responseText = text || ''
         this._renderMessageState(messageEl)
       },
+      reasoning: (text) => {
+        state.reasoningText = text || ''
+        this._renderMessageState(messageEl)
+      },
       finish: finishWithResult,
+      cancel: (message = '已停止生成。') => {
+        this._setRunningState(false)
+        state.isRunning = false
+        state.cancelMessage = message
+        state.summaryOpen = false
+        this._renderMessageState(messageEl)
+      },
       error: (message) => {
         this._setRunningState(false)
         state.isRunning = false
@@ -301,6 +318,18 @@ export class ChatPanel {
         this._renderMessageState(messageEl)
       },
     }
+  }
+
+  cancelRunning(message = '已停止生成。') {
+    this._setRunningState(false)
+    this.messagesEl.querySelectorAll('.message').forEach((messageEl) => {
+      const state = messageEl._renderState
+      if (!state?.isRunning) return
+      state.isRunning = false
+      state.cancelMessage = message
+      state.summaryOpen = false
+      this._renderMessageState(messageEl)
+    })
   }
 
   _setRunningState(isRunning) {
@@ -343,6 +372,9 @@ export class ChatPanel {
       isRunning: false,
       stats: null,
       nextActions: Array.isArray(metadata.next_actions) ? metadata.next_actions : [],
+      reasoningText: typeof metadata.reasoning?.content === 'string' ? metadata.reasoning.content : '',
+      reasoningOpen: false,
+      cancelMessage: '',
       preview: metadata.edit_plan_status === 'ready'
         ? {
             historic: true,
@@ -403,6 +435,10 @@ export class ChatPanel {
       html.push('<div class="running-text">正在处理...</div>')
     }
 
+    if (state.reasoningText) {
+      html.push(this._renderReasoningBlock(state.reasoningText, state.reasoningOpen))
+    }
+
     if (state.nextActions?.length) {
       html.push(this._renderNextActions(state.nextActions))
     }
@@ -415,12 +451,17 @@ export class ChatPanel {
       html.push(this._renderStats(state.stats))
     }
 
+    if (state.cancelMessage && !state.errorMessage) {
+      html.push(`<div class="message-stats">${this._escapeHtml(state.cancelMessage)}</div>`)
+    }
+
     if (state.isRunning) {
       html.push('<span class="streaming-cursor"></span>')
     }
 
     messageEl.innerHTML = html.join('')
     this._bindSummaryToggle(messageEl)
+    this._bindReasoningToggle(messageEl)
     this._bindPreviewActions(messageEl)
     this._scrollToBottom()
   }
@@ -463,6 +504,14 @@ export class ChatPanel {
         <div class="summary-body">
           ${stepsHtml}
         </div>
+      </details>`
+  }
+
+  _renderReasoningBlock(text, isOpen = false) {
+    return `
+      <details class="reasoning-block" data-toggle="reasoning"${isOpen ? ' open' : ''}>
+        <summary class="reasoning-header">思考过程</summary>
+        <div class="reasoning-body">${this._escapeHtml(text)}</div>
       </details>`
   }
 
@@ -557,6 +606,19 @@ export class ChatPanel {
         const msgEl = details.closest('.message')
         if (msgEl?._renderState) {
           msgEl._renderState.summaryOpen = details.open
+        }
+      })
+    })
+  }
+
+  _bindReasoningToggle(container) {
+    container.querySelectorAll('[data-toggle="reasoning"]').forEach((details) => {
+      if (details._bound) return
+      details._bound = true
+      details.addEventListener('toggle', () => {
+        const msgEl = details.closest('.message')
+        if (msgEl?._renderState) {
+          msgEl._renderState.reasoningOpen = details.open
         }
       })
     })

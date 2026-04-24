@@ -62,7 +62,7 @@ contextBridge.exposeInMainWorld('agentApi', {
     listModels() {
       return ipcRenderer.invoke('chat:listModels')
     },
-    startAskStream({ sessionId, payload, onActivity, onPartialResponse, onDone, onError }) {
+    startAskStream({ sessionId, payload, onActivity, onPartialResponse, onReasoning, onDone, onError }) {
       const streamId = `stream-${Date.now()}-${Math.random().toString(16).slice(2)}`
       const channel = `chat:stream:${streamId}`
 
@@ -70,6 +70,7 @@ contextBridge.exposeInMainWorld('agentApi', {
         if (!data) return
         if (data.type === 'activity') onActivity?.(data.payload)
         else if (data.type === 'partial') onPartialResponse?.(data.text)
+        else if (data.type === 'reasoning') onReasoning?.(data.text)
         else if (data.type === 'result') {
           cleanup()
           onDone?.(data)

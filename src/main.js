@@ -125,6 +125,20 @@ let isDarkMode = true
 
 let fileOpenRequestId = 0
 let activeStream = null
+let activeStreamHandle = null
+let activeRunId = ''
+
+function abortActiveStream(message = '已停止生成。') {
+  activeRunId = ''
+  activeStream?.abort?.()
+  activeStream = null
+  if (activeStreamHandle) {
+    activeStreamHandle.cancel?.(message)
+    activeStreamHandle = null
+  } else {
+    chatPanel.cancelRunning(message)
+  }
+}
 
 function normalizeProjectPath(projectPath) {
   return String(projectPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
@@ -517,13 +531,17 @@ async function createFreshSession() {
 
 async function handleSend({ question, mode }) {
   let streamHandle = null
+  const runId = `run-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  const isRunActive = () => activeRunId === runId
   try {
     if (!appState.workspaceEntries.length) {
       throw new Error('请先打开本地项目')
     }
 
-    activeStream?.abort?.()
+    abortActiveStream('已停止上一次生成。')
+    activeRunId = runId
     streamHandle = chatPanel.beginAssistantStream({ mode })
+    activeStreamHandle = streamHandle
 
     const localActivities = []
     const remoteActivities = []
@@ -546,6 +564,7 @@ async function handleSend({ question, mode }) {
       status: 'running',
     })
     const sessionId = await ensureSessionReady()
+    if (!isRunActive()) return
     recordActivity({
       phase: 'system',
       title: '会话已就绪',
@@ -559,6 +578,7 @@ async function handleSend({ question, mode }) {
       chatFiles: chatPanel.chatFiles,
       searchFn: (query, limit) => workspaceApi.searchProject(query, limit),
     })
+    if (!isRunActive()) return
     recordActivity({
       phase: 'local',
       title: '本地检索上下文',
@@ -567,6 +587,7 @@ async function handleSend({ question, mode }) {
     })
 
     const snippets = await buildSnippets(relevantPaths, (projectPath) => workspaceApi.readProjectFile(projectPath))
+    if (!isRunActive()) return
     let currentSnippets = snippets
     let contextRetryAttempted = false
     recordActivity({
@@ -603,21 +624,29 @@ async function handleSend({ question, mode }) {
     })
 
     const startRequestStream = () => {
+      if (!isRunActive()) return
       activeStream = startAskStream({
         sessionId,
         payload: buildStreamPayload(),
         onActivity: (activity) => {
+          if (!isRunActive()) return
           recordActivity(activity, remoteActivities)
         },
+        onReasoning: (text) => {
+          if (!isRunActive()) return
+          streamHandle.reasoning(text)
+        },
         onPartialResponse: (text) => {
+          if (!isRunActive()) return
           if (mode === 'ask') {
             streamHandle.setPartial(text)
           }
         },
         onDone: async (result) => {
-        const resolvedMode = result.mode || mode
-        let preview = null
-        let extraSteps = []
+          if (!isRunActive()) return
+          const resolvedMode = result.mode || mode
+          let preview = null
+          let extraSteps = []
 
         if (
           resolvedMode === 'code'
@@ -639,6 +668,7 @@ async function handleSend({ question, mode }) {
             searchFn: (query, limit) => workspaceApi.searchProject(query, limit),
             readFileFn: (projectPath) => workspaceApi.readProjectFile(projectPath),
           })
+          if (!isRunActive()) return
 
           const addedSnippets = contextResult.snippets || []
           recordActivity({
@@ -679,6 +709,7 @@ async function handleSend({ question, mode }) {
           streamHandle.addActivity(previewStartStep)
 
           const previewResult = await workspaceApi.previewEditPlan({ edits: result.edit_plan.edits })
+          if (!isRunActive()) return
           const previewDoneStep = {
             phase: 'local',
             title: '生成本地预览',
@@ -744,28 +775,42 @@ async function handleSend({ question, mode }) {
           }
         }
 
-        streamHandle.finish({
-          ...result,
-          mode: resolvedMode,
-          execution_summary: mergeExecutionSummary(result.execution_summary, [...localActivities, ...remoteActivities], extraSteps),
-          preview,
-        })
-
-        if (result.quota_remaining_tokens != null) {
-          const quota = await getMyQuota().catch(() => null)
-          if (quota) {
-            setQuota(quota)
-            updateAuthUi()
+          streamHandle.finish({
+            ...result,
+            mode: resolvedMode,
+            execution_summary: mergeExecutionSummary(result.execution_summary, [...localActivities, ...remoteActivities], extraSteps),
+            preview,
+          })
+          if (isRunActive()) {
+            activeStream = null
+            activeStreamHandle = null
+            activeRunId = ''
           }
-        }
-      },
+
+          if (result.quota_remaining_tokens != null) {
+            const quota = await getMyQuota().catch(() => null)
+            if (quota) {
+              setQuota(quota)
+              updateAuthUi()
+            }
+          }
+        },
         onError: (err) => {
+          if (!isRunActive()) return
           streamHandle.error(err.message || '请求失败')
+          activeStream = null
+          activeStreamHandle = null
+          activeRunId = ''
         },
       })
     }
     startRequestStream()
   } catch (err) {
+    if (activeStreamHandle === streamHandle) {
+      activeStream = null
+      activeStreamHandle = null
+      activeRunId = ''
+    }
     if (streamHandle) {
       streamHandle.error(err.message || '请求失败')
     } else {
@@ -805,7 +850,7 @@ codeEditor.onCursorChange(({ line, column }) => {
 
 chatPanel.setSendHandler(handleSend)
 chatPanel.setAbortHandler(() => {
-  activeStream?.abort?.()
+  abortActiveStream()
 })
 chatPanel.setAddActiveFileHandler(() => {
   const current = codeEditor.getActivePath()
@@ -993,6 +1038,7 @@ adminModelForm?.addEventListener('submit', async (event) => {
 })
 
 logoutBtn.addEventListener('click', async () => {
+  abortActiveStream('已停止生成。')
   await logoutUser().catch(() => {})
   clearSessionState()
   chatPanel.setModels([], '')
