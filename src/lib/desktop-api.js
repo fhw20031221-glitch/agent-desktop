@@ -21,3 +21,7 @@ export function desktopChat() {
 export function desktopAdmin() {
   return getDesktopApi().admin
 }
+
+export function desktopDebug() {
+  return getDesktopApi().debug
+}

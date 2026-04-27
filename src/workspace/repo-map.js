@@ -17,6 +17,10 @@ export function buildRepoMapText({ projectName = '', entries = [], activeFile = 
     lines.push(`${indent}- ${path.split('/').pop()}${suffix}`)
   }
 
+  if (!sorted.length) {
+    lines.push('(空项目，暂无文件。可以根据用户需求创建新文件。)')
+  }
+
   if (sorted.length > 180) {
     lines.push(`- ... 其余 ${sorted.length - 180} 个节点已省略`)
   }

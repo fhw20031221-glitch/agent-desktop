@@ -11,6 +11,7 @@ const {
   hashBuffer,
   NEW_FILE_BASE_HASH,
 } = require('./workspace-edit.cjs')
+const { createWorkspaceMcpServer } = require('./workspace-mcp.cjs')
 
 const APP_ROOT = path.resolve(__dirname, '..')
 const DIST_INDEX = path.join(APP_ROOT, 'dist', 'index.html')
@@ -21,6 +22,8 @@ const DEFAULT_SERVER_CONFIG = {
   baseUrl: FIXED_SERVER_URL,
   allowInsecureTls: false,
 }
+const DEBUG_AGENT = process.env.AGENT_DESKTOP_DEBUG_AGENT === '1'
+const DEBUG_AGENT_LOG_FILE = String(process.env.AGENT_DESKTOP_DEBUG_LOG_FILE || '').trim()
 
 const IGNORE_DIRS = new Set([
   '.git', '.svn', '.hg', 'node_modules', '__pycache__', '.venv', 'venv',
@@ -91,6 +94,23 @@ let currentProjectName = ''
 let accessToken = ''
 const streamControllers = new Map()
 const applyHistory = []
+const workspaceMcp = createWorkspaceMcpServer({
+  getProjectRoot: () => currentProjectRoot,
+  getWorkspaceEntries: () => currentWorkspaceEntries,
+  readProjectFile: async (projectPath) => {
+    const loaded = await loadUtf8ProjectFile(projectPath)
+    return {
+      path: loaded.normalized,
+      language: detectLanguage(loaded.normalized),
+      content: loaded.content,
+      lines: countLines(loaded.content),
+      size: loaded.stats?.size || Buffer.byteLength(loaded.content, 'utf8'),
+      summary: '',
+    }
+  },
+  searchProject: (query, limit) => searchProject(query, limit),
+  previewEditPlan: (edits) => previewEditPlan(edits),
+})
 
 function userDataPath(filename) {
   return path.join(app.getPath('userData'), filename)
@@ -132,6 +152,114 @@ function shouldIgnore(name, kind) {
 function countLines(text) {
   if (!text) return 0
   return text.split(/\r?\n/).length
+}
+
+function clipDebug(value, limit = 500) {
+  const text = typeof value === 'string' ? value : JSON.stringify(value ?? '')
+  return text.length > limit ? `${text.slice(0, limit)}...` : text
+}
+
+function debugAgent(event, payload = {}) {
+  if (!DEBUG_AGENT) return
+  const safePayload = {}
+  for (const [key, value] of Object.entries(payload || {})) {
+    safePayload[key] = clipDebug(value)
+  }
+  const line = `[${new Date().toISOString()}] ${event} ${JSON.stringify(safePayload)}`
+  console.warn(`[agent-debug] ${event}`, safePayload)
+  void appendAgentDebugLog(line)
+}
+
+function getAgentDebugLogPath() {
+  return DEBUG_AGENT_LOG_FILE || userDataPath('agent-debug.txt')
+}
+
+async function appendAgentDebugLog(line) {
+  try {
+    const filePath = getAgentDebugLogPath()
+    await fs.mkdir(path.dirname(filePath), { recursive: true })
+    await fs.appendFile(filePath, `${line}\n`, 'utf8')
+  } catch {
+    // ignore debug log write failures
+  }
+}
+
+function summarizeToolArgs(name, args = {}) {
+  if (name === 'workspace_search') {
+    return { query: args.query || '', path: args.path || '', limit: args.limit || '' }
+  }
+  if (name === 'workspace_retrieve_context') {
+    return { query: args.query || '', limit: args.limit || '' }
+  }
+  if (name === 'workspace_read_file') {
+    return { path: args.path || '', start_line: args.start_line || '', end_line: args.end_line || '' }
+  }
+  if (name === 'workspace_list_files') {
+    return { path: args.path || '', pattern: args.pattern || '', limit: args.limit || '' }
+  }
+  if (name === 'workspace_propose_edit') {
+    const edits = Array.isArray(args.edits) ? args.edits : []
+    return {
+      summary: args.summary || '',
+      edit_count: edits.length,
+      paths: edits.map((item) => item?.path || '').filter(Boolean),
+      search_lengths: edits.map((item) => String(item?.search || '').length),
+      replace_lengths: edits.map((item) => String(item?.replace || '').length),
+    }
+  }
+  return args
+}
+
+function summarizeToolResult(name, result = {}) {
+  const data = result.structuredContent || {}
+  if (result.isError) {
+    return { isError: true, error: data.error || '' }
+  }
+  if (name === 'workspace_search') {
+    return { isError: false, hit_count: Array.isArray(data.hits) ? data.hits.length : 0 }
+  }
+  if (name === 'workspace_retrieve_context') {
+    return { isError: false, snippet_count: Array.isArray(data.snippets) ? data.snippets.length : 0 }
+  }
+  if (name === 'workspace_read_file') {
+    return {
+      isError: false,
+      path: data.path || '',
+      start_line: data.start_line || '',
+      end_line: data.end_line || '',
+      content_length: String(data.content || '').length,
+      truncated: Boolean(data.truncated),
+    }
+  }
+  if (name === 'workspace_list_files') {
+    return { isError: false, file_count: Array.isArray(data.files) ? data.files.length : 0 }
+  }
+  if (name === 'workspace_propose_edit') {
+    const preview = data.preview || {}
+    return {
+      isError: false,
+      edit_count: Array.isArray(data.edits) ? data.edits.length : 0,
+      ready_count: preview.readyCount || 0,
+      error_count: preview.errorCount || 0,
+      file_statuses: Array.isArray(preview.files)
+        ? preview.files.map((item) => ({ path: item.path, status: item.status, error: item.error || '' }))
+        : [],
+    }
+  }
+  return { isError: false }
+}
+
+function summarizeAgentTurnPayload(payload = {}) {
+  return {
+    session_id: payload.session_id || '',
+    mode: payload.mode || '',
+    persist_user_message: Boolean(payload.persist_user_message),
+    message_count: Array.isArray(payload.messages) ? payload.messages.length : 0,
+    tool_names: Array.isArray(payload.tools)
+      ? payload.tools.map((item) => item?.function?.name || '').filter(Boolean)
+      : [],
+    last_message_role: Array.isArray(payload.messages) ? payload.messages.at(-1)?.role || '' : '',
+  }
 }
 
 async function safeReadJson(filePath, fallbackValue) {
@@ -357,15 +485,29 @@ async function previewEditPlan(edits = []) {
   const grouped = groupEditsByPath(edits)
   const files = []
 
+  const summarizeFailedBlock = (blocks, failedIndex) => {
+    if (!Number.isInteger(failedIndex) || !blocks[failedIndex]) return ''
+    return String(blocks[failedIndex].search || '')
+      .split(/\r?\n/)
+      .slice(0, 6)
+      .join('\n')
+      .slice(0, 800)
+  }
+
   for (const [projectPath, blocks] of grouped.entries()) {
     try {
       const loaded = await loadUtf8ProjectFile(projectPath)
       const applied = applyBlocksToContent(loaded.content, blocks, { fileExists: loaded.exists })
       if (!applied.ok) {
+        const failedEditIndex = Number.isInteger(applied.failedIndex) ? applied.failedIndex + 1 : null
         files.push({
           path: projectPath,
           status: 'error',
-          error: applied.error,
+          error: failedEditIndex
+            ? `第 ${failedEditIndex} 个编辑块失败：${applied.error}`
+            : applied.error,
+          failedEditIndex,
+          failedSearchPreview: summarizeFailedBlock(blocks, applied.failedIndex),
           before: loaded.content,
           after: loaded.content,
           baseHash: loaded.exists ? hashBuffer(loaded.buffer) : NEW_FILE_BASE_HASH,
@@ -557,10 +699,19 @@ async function undoApply(historyId = '') {
 }
 
 async function searchProject(query, limit = 8) {
-  const terms = String(query || '')
+  const rawTerms = String(query || '')
     .toLowerCase()
-    .match(/[a-zA-Z_][a-zA-Z0-9_./-]{1,}/g) || []
-  const uniqueTerms = [...new Set(terms)].slice(0, 6)
+    .match(/[a-zA-Z_][a-zA-Z0-9_./-]{1,}|[\u4e00-\u9fff]{2,}/g) || []
+  const terms = []
+  for (const term of rawTerms) {
+    terms.push(term)
+    if (/^[\u4e00-\u9fff]+$/.test(term) && term.length > 2) {
+      for (let index = 0; index < term.length - 1; index += 2) {
+        terms.push(term.slice(index, index + 2))
+      }
+    }
+  }
+  const uniqueTerms = [...new Set(terms)].slice(0, 10)
   if (!currentProjectRoot || uniqueTerms.length === 0) return []
 
   const fileEntries = currentWorkspaceEntries.filter((entry) => entry.kind === 'file').slice(0, 500)
@@ -625,6 +776,10 @@ async function createMainWindow() {
 
 ipcMain.handle('settings:getServerConfig', async () => getServerConfig())
 ipcMain.handle('settings:saveServerConfig', async (_event, payload) => saveServerConfig(payload))
+ipcMain.handle('debug:getAgentLogPath', async () => ({
+  enabled: DEBUG_AGENT,
+  path: getAgentDebugLogPath(),
+}))
 
 ipcMain.handle('theme:set', async (_event, isDark) => {
   if (mainWindow) {
@@ -657,20 +812,29 @@ ipcMain.handle('workspace:openProject', async () => {
 })
 
 ipcMain.handle('workspace:readProjectFile', async (_event, projectPath) => {
-  const { normalized, resolved } = ensureInsideProjectRoot(projectPath)
-  const stats = await fs.stat(resolved)
-  const content = await fs.readFile(resolved, 'utf8')
+  const loaded = await loadUtf8ProjectFile(projectPath)
   return {
-    path: normalized,
-    language: detectLanguage(normalized),
-    content,
-    lines: countLines(content),
-    size: stats.size,
+    path: loaded.normalized,
+    language: detectLanguage(loaded.normalized),
+    content: loaded.content,
+    lines: countLines(loaded.content),
+    size: loaded.stats?.size || Buffer.byteLength(loaded.content, 'utf8'),
     summary: '',
   }
 })
 
 ipcMain.handle('workspace:searchProject', async (_event, { query, limit }) => searchProject(query, limit))
+ipcMain.handle('workspace:listMcpTools', async () => {
+  const result = workspaceMcp.listTools()
+  debugAgent('mcp.tools.list', { count: result.tools?.length || 0, names: (result.tools || []).map((item) => item.name) })
+  return result
+})
+ipcMain.handle('workspace:callMcpTool', async (_event, { name, args }) => {
+  debugAgent('mcp.tool.call.start', { name, args: summarizeToolArgs(name, args || {}) })
+  const result = await workspaceMcp.callTool(name, args || {})
+  debugAgent('mcp.tool.call.done', { name, result: summarizeToolResult(name, result) })
+  return result
+})
 ipcMain.handle('workspace:previewEditPlan', async (_event, payload) => previewEditPlan(payload?.edits || []))
 ipcMain.handle('workspace:applyEditPlan', async (_event, payload) => applyEditPlan(payload?.edits || [], payload?.baseHashes || {}))
 ipcMain.handle('workspace:undoApply', async (_event, payload) => undoApply(payload?.historyId || ''))
@@ -801,7 +965,7 @@ ipcMain.handle('admin:deleteModel', async (_event, modelId) => {
   })
 })
 
-ipcMain.handle('chat:startAskStream', async (_event, { streamId, sessionId, payload }) => {
+ipcMain.handle('chat:startAgentTurnStream', async (_event, { streamId, payload }) => {
   const authorized = await ensureAuthorized()
   if (!authorized) {
     return { ok: false, error: '未登录或会话已失效' }
@@ -810,6 +974,7 @@ ipcMain.handle('chat:startAskStream', async (_event, { streamId, sessionId, payl
   const config = await getServerConfig()
   const controller = new AbortController()
   streamControllers.set(streamId, controller)
+  debugAgent('agent.turn.start', { streamId, endpoint: '/agent/turn/stream', payload: summarizeAgentTurnPayload(payload) })
 
   const sendToRenderer = (data) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -817,53 +982,42 @@ ipcMain.handle('chat:startAskStream', async (_event, { streamId, sessionId, payl
     }
   }
 
+  const postAgentTurn = () => fetch(`${config.baseUrl}/agent/turn/stream`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(payload),
+    dispatcher: getFetchDispatcher(config.allowInsecureTls),
+    signal: controller.signal,
+  })
+
   ;(async () => {
     try {
-      const response = await fetch(`${config.baseUrl}/chat/sessions/${sessionId}/ask/stream`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${accessToken}`,
-        },
-        body: JSON.stringify(payload),
-        dispatcher: getFetchDispatcher(config.allowInsecureTls),
-        signal: controller.signal,
-      })
-
+      let response = await postAgentTurn()
       if (response.status === 401) {
         const refreshed = await refreshAccessToken().catch(() => null)
         if (refreshed?.access_token) {
-          const retryResponse = await fetch(`${config.baseUrl}/chat/sessions/${sessionId}/ask/stream`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${accessToken}`,
-            },
-            body: JSON.stringify(payload),
-            dispatcher: getFetchDispatcher(config.allowInsecureTls),
-            signal: controller.signal,
-          })
-          if (!retryResponse.ok) {
-            const retryText = await retryResponse.text()
-            sendToRenderer({ type: 'error', message: retryText || `请求失败: ${retryResponse.status}` })
-            return
-          }
-          return await consumeStream(retryResponse, sendToRenderer)
+          response = await postAgentTurn()
         }
       }
 
       if (!response.ok) {
         const text = await response.text()
+        debugAgent('agent.turn.http_error', { streamId, status: response.status, body: text })
         sendToRenderer({ type: 'error', message: text || `请求失败: ${response.status}` })
         return
       }
 
-      await consumeStream(response, sendToRenderer)
+      await consumeStream(response, sendToRenderer, streamId)
     } catch (err) {
       if (err.name !== 'AbortError') {
+        debugAgent('agent.turn.error', { streamId, message: err.message })
         sendToRenderer({ type: 'error', message: err.message })
       }
     } finally {
+      debugAgent('agent.turn.finish', { streamId })
       streamControllers.delete(streamId)
     }
   })()
@@ -871,7 +1025,8 @@ ipcMain.handle('chat:startAskStream', async (_event, { streamId, sessionId, payl
   return { ok: true }
 })
 
-ipcMain.handle('chat:abortAskStream', async (_event, { streamId }) => {
+ipcMain.handle('chat:abortStream', async (_event, { streamId }) => {
+  debugAgent('agent.turn.abort', { streamId })
   const controller = streamControllers.get(streamId)
   if (controller) controller.abort()
   streamControllers.delete(streamId)
@@ -884,7 +1039,7 @@ app.on('window-all-closed', () => {
   app.quit()
 })
 
-async function consumeStream(response, sendToRenderer) {
+async function consumeStream(response, sendToRenderer, streamId = '') {
   const reader = response.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
@@ -899,15 +1054,37 @@ async function consumeStream(response, sendToRenderer) {
       if (!line.startsWith('data: ')) continue
       const dataStr = line.slice(6).trim()
       if (dataStr === '[DONE]') {
+        debugAgent('agent.sse.done', { streamId })
         sendToRenderer({ type: 'done' })
         return
       }
       try {
-        sendToRenderer(JSON.parse(dataStr))
+        const data = JSON.parse(dataStr)
+        if (data.type === 'tool_call') {
+          const functionPayload = data.tool_call?.function || {}
+          debugAgent('agent.sse.tool_call', {
+            streamId,
+            id: data.tool_call?.id || '',
+            name: functionPayload.name || '',
+            arguments_type: typeof functionPayload.arguments,
+            arguments_json_length: String(functionPayload.arguments_json || '').length,
+          })
+        } else if (data.type === 'result') {
+          debugAgent('agent.sse.result', {
+            streamId,
+            tool_call_count: Array.isArray(data.tool_calls) ? data.tool_calls.length : 0,
+            response_length: String(data.response || '').length,
+            has_preview: Boolean(data.preview),
+          })
+        } else if (data.type === 'error') {
+          debugAgent('agent.sse.error', { streamId, message: data.message || '' })
+        }
+        sendToRenderer(data)
       } catch {
         // ignore malformed sse chunks
       }
     }
   }
+  debugAgent('agent.sse.done', { streamId })
   sendToRenderer({ type: 'done' })
 }

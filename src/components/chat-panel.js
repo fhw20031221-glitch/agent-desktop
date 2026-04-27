@@ -54,7 +54,7 @@ export class ChatPanel {
     this.chatFiles = []
     this.repoMapText = ''
     this.models = []
-    this.mode = 'ask'
+    this.mode = 'code'
     this.onSend = null
     this.onAddActiveFile = null
     this.onContextFilesChange = null
@@ -183,6 +183,31 @@ export class ChatPanel {
     }
   }
 
+  captureHistoryState() {
+    const snapshots = []
+    this.messagesEl.querySelectorAll('.message').forEach((messageEl) => {
+      if (messageEl.classList.contains('user')) {
+        snapshots.push({
+          role: 'user',
+          content: messageEl.textContent || '',
+        })
+        return
+      }
+      if (messageEl._renderState && typeof messageEl._renderState === 'object') {
+        snapshots.push({
+          role: 'assistant',
+          renderState: messageEl._renderState,
+        })
+        return
+      }
+      snapshots.push({
+        role: 'assistant',
+        content: messageEl.textContent || '',
+      })
+    })
+    return snapshots
+  }
+
   reset() {
     this.inputEl.value = ''
     this.inputEl.style.height = 'auto'
@@ -219,13 +244,22 @@ export class ChatPanel {
       mode,
       steps: [],
       responseText: '',
+      responseSegments: [],
+      activeResponseSegment: -1,
+      pendingResponseLabel: '模型输出',
       isRunning: true,
       stats: null,
       nextActions: [],
       preview: null,
+      timeline: [],
       summaryOpen: true,
       reasoningText: '',
+      reasoningSegments: [],
+      activeReasoningSegment: -1,
+      pendingReasoningLabel: '思考输出',
       reasoningOpen: false,
+      thinkingStartTime: Date.now(),
+      thinkingDuration: 0,
       cancelMessage: '',
       errorMessage: '',
     }
@@ -234,13 +268,67 @@ export class ChatPanel {
 
     this._setRunningState(true)
 
+    const nextTimelineId = (type) => `${type}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+
+    const ensureResponseSegment = (label = '') => {
+      if (state.activeResponseSegment >= 0 && state.responseSegments[state.activeResponseSegment]) {
+        return state.responseSegments[state.activeResponseSegment]
+      }
+      const segment = { label: label || state.pendingResponseLabel || '模型输出', text: '', timelineId: nextTimelineId('response') }
+      state.responseSegments.push(segment)
+      state.activeResponseSegment = state.responseSegments.length - 1
+      state.timeline.push({ id: segment.timelineId, type: 'response', segmentIndex: state.activeResponseSegment })
+      return state.responseSegments[state.activeResponseSegment]
+    }
+
+    const ensureReasoningSegment = (label = '') => {
+      if (state.activeReasoningSegment >= 0 && state.reasoningSegments[state.activeReasoningSegment]) {
+        return state.reasoningSegments[state.activeReasoningSegment]
+      }
+      const segment = {
+        label: label || state.pendingReasoningLabel || '思考输出',
+        text: '',
+        open: false,
+        duration: 0,
+        timelineId: nextTimelineId('reasoning'),
+      }
+      state.reasoningSegments.push(segment)
+      state.activeReasoningSegment = state.reasoningSegments.length - 1
+      state.timeline.push({ id: segment.timelineId, type: 'reasoning', segmentIndex: state.activeReasoningSegment })
+      return state.reasoningSegments[state.activeReasoningSegment]
+    }
+
+    const startResponseSegment = ({ label = '' } = {}) => {
+      const current = state.responseSegments[state.activeResponseSegment]
+      const nextLabel = label || `模型输出 ${state.responseSegments.length + 1}`
+      if (current && !String(current.text || '').trim()) {
+        current.label = nextLabel
+      } else {
+        state.pendingResponseLabel = nextLabel
+        state.activeResponseSegment = -1
+      }
+      const reasoningLabel = nextLabel.replace('模型输出', '思考输出')
+      const currentReasoning = state.reasoningSegments[state.activeReasoningSegment]
+      if (currentReasoning && !String(currentReasoning.text || '').trim()) {
+        currentReasoning.label = reasoningLabel
+      } else {
+        state.pendingReasoningLabel = reasoningLabel
+        state.activeReasoningSegment = -1
+      }
+      this._renderMessageState(messageEl)
+    }
+
     const finishWithResult = (result, options = {}) => {
       this._setRunningState(false)
       state.isRunning = false
       state.errorMessage = ''
       state.mode = result?.mode || state.mode
       if (typeof result?.response === 'string') {
-        state.responseText = result.response
+        if (state.responseSegments.length > 0) {
+          ensureResponseSegment().text = result.response
+        } else {
+          state.responseText = result.response
+        }
       }
       state.stats = result?.stats || null
       state.nextActions = Array.isArray(result?.next_actions) ? result.next_actions : []
@@ -248,7 +336,8 @@ export class ChatPanel {
         state.steps = result.execution_summary.steps
       }
       if (typeof result?.reasoning?.content === 'string') {
-        state.reasoningText = result.reasoning.content
+        const segment = ensureReasoningSegment()
+        segment.text = result.reasoning.content
       }
 
       const preview = options.preview || result?.preview || null
@@ -263,11 +352,16 @@ export class ChatPanel {
         }
       }
 
+      if (state.thinkingDuration === 0) {
+        state.thinkingDuration = (Date.now() - state.thinkingStartTime) / 1000
+      }
+
       state.summaryOpen = false
       this._renderMessageState(messageEl)
     }
 
     return {
+      startResponseSegment,
       addActivity: (step) => {
         if (!step) return
         state.steps.push({
@@ -275,6 +369,11 @@ export class ChatPanel {
           title: step.title || '处理中',
           detail: step.detail || '',
           status: step.status || 'running',
+        })
+        state.timeline.push({
+          id: nextTimelineId('activity'),
+          type: 'activity',
+          step: state.steps[state.steps.length - 1],
         })
         state.summaryOpen = true
         this._renderMessageState(messageEl)
@@ -287,19 +386,50 @@ export class ChatPanel {
           detail: step?.detail || '',
           status: step?.status || 'running',
         })
+        state.timeline.push({
+          id: nextTimelineId('activity'),
+          type: 'activity',
+          step: state.steps[state.steps.length - 1],
+        })
         state.summaryOpen = true
         this._renderMessageState(messageEl)
       },
       setPartial: (text) => {
-        state.responseText = text || ''
+        if (state.thinkingDuration === 0) {
+          state.thinkingDuration = (Date.now() - state.thinkingStartTime) / 1000
+        }
+        ensureResponseSegment().text = text || ''
         this._renderMessageState(messageEl)
       },
       partial: (text) => {
-        state.responseText = text || ''
+        ensureResponseSegment().text = text || ''
         this._renderMessageState(messageEl)
       },
       reasoning: (text) => {
-        state.reasoningText = text || ''
+        const segment = ensureReasoningSegment()
+        segment.text = text || ''
+        if (!segment.duration && state.thinkingDuration > 0) {
+          segment.duration = state.thinkingDuration
+        }
+        this._renderMessageState(messageEl)
+      },
+      preview: (preview) => {
+        if (!preview) return
+        const normalized = {
+          ...preview,
+          id: preview.id || nextTimelineId('preview'),
+          state: preview.state || 'pending',
+          busy: Boolean(preview.busy),
+          applyMessage: preview.applyMessage || '',
+          applyError: preview.applyError || '',
+          cancelMessage: preview.cancelMessage || '',
+        }
+        state.timeline.push({
+          id: normalized.id,
+          type: 'preview',
+          preview: normalized,
+        })
+        state.preview = normalized
         this._renderMessageState(messageEl)
       },
       finish: finishWithResult,
@@ -356,6 +486,241 @@ export class ChatPanel {
     this.onSend?.({ question, mode: this.mode })
   }
 
+  _nextHistoryTimelineId(type, index = 0) {
+    return `history-${type}-${Date.now()}-${index}-${Math.random().toString(16).slice(2)}`
+  }
+
+  _normalizeHistorySteps(rawSteps) {
+    if (!Array.isArray(rawSteps)) return []
+    return rawSteps.map((step) => ({
+      phase: String(step?.phase || ''),
+      title: String(step?.title || '处理中'),
+      detail: String(step?.detail || ''),
+      status: String(step?.status || 'done'),
+    }))
+  }
+
+  _normalizeHistoryResponseSegments(rawSegments) {
+    if (!Array.isArray(rawSegments)) return []
+    return rawSegments
+      .map((segment, index) => {
+        if (typeof segment === 'string') {
+          return {
+            label: `模型输出 ${index + 1}`,
+            text: segment,
+            timelineId: this._nextHistoryTimelineId('response', index),
+          }
+        }
+        return {
+          label: String(segment?.label || `模型输出 ${index + 1}`),
+          text: String(segment?.text || ''),
+          timelineId: String(segment?.timelineId || this._nextHistoryTimelineId('response', index)),
+        }
+      })
+      .filter((segment) => segment.text.trim())
+  }
+
+  _normalizeHistoryReasoningSegments(rawSegments, fallbackReasoning = null) {
+    if (Array.isArray(rawSegments)) {
+      return rawSegments
+        .map((segment, index) => ({
+          label: String(segment?.label || `思考输出 ${index + 1}`),
+          text: String(segment?.text || ''),
+          open: Boolean(segment?.open),
+          duration: Number(segment?.duration || 0),
+          timelineId: String(segment?.timelineId || this._nextHistoryTimelineId('reasoning', index)),
+        }))
+        .filter((segment) => segment.text.trim())
+    }
+    if (typeof fallbackReasoning === 'string' && fallbackReasoning.trim()) {
+      return [{
+        label: '思考输出',
+        text: fallbackReasoning,
+        open: false,
+        duration: 0,
+        timelineId: this._nextHistoryTimelineId('reasoning', 0),
+      }]
+    }
+    return []
+  }
+
+  _normalizeHistoryPreview(metadata, sourcePreview = null) {
+    const rawPreview = sourcePreview
+      || metadata?.preview
+      || metadata?.edit_preview
+      || metadata?.proposed_edit?.preview
+      || metadata?.proposedEdit?.preview
+      || metadata?.proposed_edit_preview
+      || null
+
+    if (rawPreview && typeof rawPreview === 'object') {
+      const files = Array.isArray(rawPreview.files)
+        ? rawPreview.files.map((file) => ({
+            path: String(file?.path || ''),
+            status: String(file?.status || 'unchanged'),
+            error: file?.error ? String(file.error) : '',
+          }))
+        : []
+      const hasActions = typeof rawPreview.onApply === 'function'
+        || typeof rawPreview.onCancel === 'function'
+        || typeof rawPreview.onUndo === 'function'
+      const historic = rawPreview.historic != null ? Boolean(rawPreview.historic) : !hasActions
+      return {
+        ...rawPreview,
+        id: rawPreview.id || this._nextHistoryTimelineId('preview', 0),
+        files,
+        summaryText: String(rawPreview.summaryText || rawPreview.summary || ''),
+        note: String(rawPreview.note || rawPreview.error || ''),
+        diffText: String(rawPreview.diffText || rawPreview.diff || rawPreview.unified_diff || ''),
+        state: String(rawPreview.state || 'pending'),
+        busy: Boolean(rawPreview.busy),
+        applyMessage: String(rawPreview.applyMessage || ''),
+        applyError: String(rawPreview.applyError || ''),
+        cancelMessage: String(rawPreview.cancelMessage || ''),
+        canApply: !historic && Boolean(rawPreview.canApply ?? rawPreview.can_apply),
+        canUndo: !historic && Boolean(rawPreview.canUndo ?? rawPreview.can_undo),
+        historic,
+      }
+    }
+
+    if (metadata?.edit_plan_status === 'ready') {
+      return {
+        id: this._nextHistoryTimelineId('preview', 0),
+        historic: true,
+        files: [],
+        summaryText: Array.isArray(metadata.edit_paths) && metadata.edit_paths.length
+          ? `历史消息曾生成 ${metadata.edit_paths.length} 个文件的修改草案`
+          : '历史消息曾生成修改草案',
+        note: Array.isArray(metadata.edit_paths) && metadata.edit_paths.length
+          ? `涉及文件：${metadata.edit_paths.join(', ')}`
+          : '历史消息不恢复可应用 patch 按钮。',
+        diffText: '',
+        state: 'pending',
+        busy: false,
+        applyMessage: '',
+        applyError: '',
+        cancelMessage: '',
+        canApply: false,
+        canUndo: false,
+      }
+    }
+
+    return null
+  }
+
+  _buildHistoryTimeline({ steps = [], reasoningSegments = [], responseSegments = [], preview = null }) {
+    const timeline = []
+    steps.forEach((step, index) => {
+      timeline.push({
+        id: this._nextHistoryTimelineId('activity', index),
+        type: 'activity',
+        step,
+      })
+    })
+    reasoningSegments.forEach((segment, index) => {
+      timeline.push({
+        id: segment.timelineId || this._nextHistoryTimelineId('reasoning', index),
+        type: 'reasoning',
+        segmentIndex: index,
+      })
+    })
+    responseSegments.forEach((segment, index) => {
+      timeline.push({
+        id: segment.timelineId || this._nextHistoryTimelineId('response', index),
+        type: 'response',
+        segmentIndex: index,
+      })
+    })
+    if (preview) {
+      timeline.push({
+        id: preview.id || this._nextHistoryTimelineId('preview', 0),
+        type: 'preview',
+        preview,
+      })
+    }
+    return timeline
+  }
+
+  _buildHistoryRenderState(item) {
+    const sourceState = item?.renderState && typeof item.renderState === 'object' ? item.renderState : null
+    const metadata = item?.metadata || {}
+
+    let steps = this._normalizeHistorySteps(
+      sourceState?.steps
+      || metadata?.execution_summary?.steps
+      || metadata?.executionSummary?.steps
+      || metadata?.steps
+      || metadata?.tool_chain?.steps,
+    )
+    let responseSegments = this._normalizeHistoryResponseSegments(
+      sourceState?.responseSegments
+      || metadata?.response_segments
+      || metadata?.responseSegments,
+    )
+    let reasoningSegments = this._normalizeHistoryReasoningSegments(
+      sourceState?.reasoningSegments
+      || metadata?.reasoning_segments
+      || metadata?.reasoningSegments,
+      sourceState?.reasoningText
+        || metadata?.reasoning?.content
+        || metadata?.reasoningContent
+        || '',
+    )
+    const preview = this._normalizeHistoryPreview(metadata, sourceState?.preview || null)
+
+    if (!responseSegments.length) {
+      const fallbackResponse = String(sourceState?.responseText || item?.content || '')
+      if (fallbackResponse.trim()) {
+        responseSegments = this._normalizeHistoryResponseSegments([{
+          label: '模型输出',
+          text: fallbackResponse,
+          timelineId: this._nextHistoryTimelineId('response', 0),
+        }])
+      }
+    }
+
+    const timeline = Array.isArray(sourceState?.timeline) && sourceState.timeline.length
+      ? sourceState.timeline
+      : this._buildHistoryTimeline({
+          steps,
+          reasoningSegments,
+          responseSegments,
+          preview,
+        })
+
+    return {
+      mode: String(sourceState?.mode || metadata?.mode || 'ask'),
+      steps,
+      responseText: responseSegments.length ? '' : String(item?.content || ''),
+      responseSegments,
+      activeResponseSegment: -1,
+      pendingResponseLabel: String(sourceState?.pendingResponseLabel || '模型输出'),
+      isRunning: false,
+      stats: sourceState?.stats || metadata?.stats || null,
+      nextActions: Array.isArray(sourceState?.nextActions)
+        ? sourceState.nextActions
+        : Array.isArray(metadata?.next_actions)
+          ? metadata.next_actions
+          : [],
+      timeline,
+      reasoningText: reasoningSegments.length ? '' : String(sourceState?.reasoningText || metadata?.reasoning?.content || ''),
+      reasoningSegments,
+      activeReasoningSegment: -1,
+      pendingReasoningLabel: String(sourceState?.pendingReasoningLabel || '思考输出'),
+      reasoningOpen: Boolean(sourceState?.reasoningOpen),
+      thinkingDuration: Number(
+        sourceState?.thinkingDuration
+        || metadata?.reasoning?.elapsed
+        || metadata?.stats?.elapsed
+        || 0,
+      ),
+      cancelMessage: String(sourceState?.cancelMessage || ''),
+      preview,
+      summaryOpen: Boolean(sourceState?.summaryOpen),
+      errorMessage: String(sourceState?.errorMessage || ''),
+    }
+  }
+
   _appendHistoryMessage(item) {
     if (!item) return
     if (item.role === 'user') {
@@ -363,34 +728,8 @@ export class ChatPanel {
       return
     }
 
-    const metadata = item.metadata || {}
     const messageEl = this._createMessageShell('assistant')
-    messageEl._renderState = {
-      mode: metadata.mode || 'ask',
-      steps: Array.isArray(metadata.execution_summary?.steps) ? metadata.execution_summary.steps : [],
-      responseText: item.content || '',
-      isRunning: false,
-      stats: null,
-      nextActions: Array.isArray(metadata.next_actions) ? metadata.next_actions : [],
-      reasoningText: typeof metadata.reasoning?.content === 'string' ? metadata.reasoning.content : '',
-      reasoningOpen: false,
-      cancelMessage: '',
-      preview: metadata.edit_plan_status === 'ready'
-        ? {
-            historic: true,
-            files: [],
-            summaryText: Array.isArray(metadata.edit_paths) && metadata.edit_paths.length
-              ? `历史消息曾生成 ${metadata.edit_paths.length} 个文件的修改草案`
-              : '历史消息曾生成修改草案',
-            note: Array.isArray(metadata.edit_paths) && metadata.edit_paths.length
-              ? `涉及文件：${metadata.edit_paths.join(', ')}`
-              : '历史消息不恢复可应用 patch 按钮。',
-            diffText: '',
-          }
-        : null,
-      summaryOpen: false,
-      errorMessage: '',
-    }
+    messageEl._renderState = this._buildHistoryRenderState(item)
     this._renderMessageState(messageEl)
   }
 
@@ -423,28 +762,50 @@ export class ChatPanel {
     const state = messageEl._renderState || {}
     const html = []
 
-    if (state.steps?.length) {
-      html.push(this._renderSummaryBlock(state.steps, state.isRunning, state.summaryOpen))
+    const hasTimeline = Array.isArray(state.timeline) && state.timeline.length > 0
+
+    const hasResponseSegments = Array.isArray(state.responseSegments)
+      && state.responseSegments.some((segment) => String(segment?.text || '').trim())
+    const hasAnyResponse = hasResponseSegments || Boolean(state.responseText)
+    const hasReasoningSegments = Array.isArray(state.reasoningSegments)
+      && state.reasoningSegments.some((segment) => String(segment?.text || '').trim())
+
+    if (hasTimeline) {
+      html.push(this._renderTimeline(state))
+    } else {
+      if (state.steps?.length) {
+        html.push(this._renderSummaryBlock(state.steps, state.isRunning, state.summaryOpen))
+      }
+
+      if (hasReasoningSegments) {
+        const isThinking = state.isRunning && !hasAnyResponse
+        html.push(this._renderReasoningSegments(state.reasoningSegments, isThinking, state.thinkingDuration))
+      } else if (state.reasoningText) {
+        const isThinking = state.isRunning && !hasAnyResponse
+        html.push(this._renderReasoningBlock(state.reasoningText, state.reasoningOpen, isThinking, state.thinkingDuration))
+      } else if (state.isRunning && !state.steps?.length && !hasAnyResponse) {
+        html.push('<div class="running-text">正在处理...</div>')
+      }
+
+      if (state.errorMessage) {
+        html.push(`<p>❌ ${this._escapeHtml(state.errorMessage)}</p>`)
+      } else if (hasResponseSegments) {
+        html.push(this._renderResponseSegments(state.responseSegments))
+      } else if (state.responseText) {
+        html.push(this._renderMarkdown(state.responseText))
+      }
+
+      if (state.preview) {
+        html.push(this._renderPreviewCard(state.preview))
+      }
     }
 
-    if (state.errorMessage) {
+    if (hasTimeline && state.errorMessage) {
       html.push(`<p>❌ ${this._escapeHtml(state.errorMessage)}</p>`)
-    } else if (state.responseText) {
-      html.push(this._renderMarkdown(state.responseText))
-    } else if (state.isRunning && !state.steps?.length) {
-      html.push('<div class="running-text">正在处理...</div>')
-    }
-
-    if (state.reasoningText) {
-      html.push(this._renderReasoningBlock(state.reasoningText, state.reasoningOpen))
     }
 
     if (state.nextActions?.length) {
       html.push(this._renderNextActions(state.nextActions))
-    }
-
-    if (state.preview) {
-      html.push(this._renderPreviewCard(state.preview))
     }
 
     if (state.stats && !state.errorMessage) {
@@ -464,6 +825,19 @@ export class ChatPanel {
     this._bindReasoningToggle(messageEl)
     this._bindPreviewActions(messageEl)
     this._scrollToBottom()
+
+    setTimeout(() => {
+      const diffContainers = messageEl.querySelectorAll('.preview-diff');
+      diffContainers.forEach((container) => {
+        if (!container._hasAutoScrolled) {
+          const firstChange = container.querySelector('.diff-add, .diff-remove');
+          if (firstChange) {
+            container.scrollTop = Math.max(0, firstChange.offsetTop - container.offsetTop - 40);
+            container._hasAutoScrolled = true;
+          }
+        }
+      });
+    }, 100);
   }
 
   _renderSummaryBlock(steps, isRunning, isOpen = false) {
@@ -507,12 +881,203 @@ export class ChatPanel {
       </details>`
   }
 
-  _renderReasoningBlock(text, isOpen = false) {
+  _renderTimeline(state) {
+    const hasResponse = (state.responseSegments || []).some((segment) => String(segment?.text || '').trim()) || Boolean(state.responseText)
+
+    let lastResponseIndex = -1;
+    for (let i = (state.timeline || []).length - 1; i >= 0; i--) {
+      if (state.timeline[i].type === 'response') {
+        const segment = state.responseSegments?.[state.timeline[i].segmentIndex]
+        if (String(segment?.text || '').trim()) {
+          lastResponseIndex = i;
+          break;
+        }
+      }
+    }
+
+    const activeReasoningIndex = [...(state.timeline || [])]
+      .reverse()
+      .find((entry) => entry.type === 'reasoning' && String(state.reasoningSegments?.[entry.segmentIndex]?.text || '').trim())
+      ?.segmentIndex ?? -1;
+
+    const foldedItemsHtml = [];
+    const outsideItemsHtml = [];
+    let hasFoldedItems = false;
+
+    for (let i = 0; i < (state.timeline || []).length; i++) {
+      const entry = state.timeline[i];
+      let itemHtml = '';
+
+      if (entry.type === 'activity') {
+        itemHtml = this._renderTimelineActivity(entry.step || {});
+        foldedItemsHtml.push(itemHtml);
+        hasFoldedItems = true;
+      } else if (entry.type === 'reasoning') {
+        const segment = state.reasoningSegments?.[entry.segmentIndex]
+        if (String(segment?.text || '').trim()) {
+          itemHtml = this._renderTimelineReasoning(segment, entry.segmentIndex, state.isRunning && !hasResponse && entry.segmentIndex === activeReasoningIndex);
+          foldedItemsHtml.push(itemHtml);
+          hasFoldedItems = true;
+        }
+      } else if (entry.type === 'response') {
+        const segment = state.responseSegments?.[entry.segmentIndex]
+        if (String(segment?.text || '').trim()) {
+          itemHtml = this._renderTimelineResponse(segment);
+          if (i === lastResponseIndex) {
+            outsideItemsHtml.push(itemHtml);
+          } else {
+            foldedItemsHtml.push(itemHtml);
+            hasFoldedItems = true;
+          }
+        }
+      } else if (entry.type === 'preview' && entry.preview) {
+        itemHtml = `
+          <div class="timeline-entry preview" data-preview-entry="${this._escapeHtml(entry.id)}">
+            <div class="timeline-card" style="border:none; padding:0;">
+              ${this._renderPreviewCard(entry.preview)}
+            </div>
+          </div>`;
+        foldedItemsHtml.push(itemHtml);
+        hasFoldedItems = true;
+      }
+    }
+
+    const entries = [];
+
+    if (hasFoldedItems || (state.isRunning && outsideItemsHtml.length === 0)) {
+      let headerHtml = '动作'
+      if (state.isRunning) {
+        headerHtml = '<span class="thinking-wave">working...</span>'
+      } else {
+        const duration = state.stats?.elapsed || (state.thinkingDuration > 0 ? state.thinkingDuration : 0)
+        headerHtml = duration > 0 ? `worked for ${duration.toFixed(1)}s` : 'worked'
+      }
+
+      entries.push(`
+        <div class="timeline-entry activity-group">
+          <details class="reasoning-block" data-toggle="summary"${state.summaryOpen ? ' open' : ''}>
+            <summary class="reasoning-header">${headerHtml}</summary>
+            <div class="reasoning-body" style="background: transparent; border: none; padding: 4px 0; white-space: normal;">
+              ${foldedItemsHtml.join('')}
+            </div>
+          </details>
+        </div>`)
+    }
+
+    entries.push(...outsideItemsHtml);
+
+    if (!entries.length && state.isRunning) {
+      return '<div class="running-text">working...</div>'
+    }
+    return `<div class="agent-timeline">${entries.join('')}</div>`
+  }
+
+  _renderTimelineActivity(step) {
+    const statusClass = step.status === 'done' ? 'done' : step.status === 'error' ? 'error' : 'running'
+    const statusLabel = step.status === 'done' ? '成功' : step.status === 'error' ? '失败' : '调用中'
+    return `
+      <div class="activity-item ${statusClass}">
+        <span class="activity-title">${this._escapeHtml(step.title || '处理中')}</span>
+        <span class="activity-status ${statusClass}">${statusLabel}</span>
+      </div>`
+  }
+
+  _renderTimelineReasoning(segment, index, isCurrent) {
+    const header = isCurrent
+      ? '<span class="thinking-wave">Thinking...</span>'
+      : this._escapeHtml(segment.label || `思考输出 ${index + 1}`)
+    return `
+      <div class="timeline-entry reasoning">
+        <div class="timeline-card">
+          <details class="reasoning-block" data-toggle="reasoning" data-reasoning-index="${index}"${segment.open ? ' open' : ''}>
+            <summary class="reasoning-header">${header}</summary>
+            <div class="reasoning-body">${this._escapeHtml(segment.text)}</div>
+          </details>
+        </div>
+      </div>`
+  }
+
+  _renderTimelineResponse(segment) {
+    return `
+      <div class="timeline-entry response">
+        <div class="timeline-card">
+          <div class="timeline-response-label">${this._escapeHtml(segment.label || '模型输出')}</div>
+          <div class="timeline-response-body">${this._renderMarkdown(segment.text || '')}</div>
+        </div>
+      </div>`
+  }
+
+  _renderReasoningBlock(text, isOpen = false, isThinking = false, duration = 0) {
+    let headerHtml = '思考过程'
+    if (isThinking) {
+      headerHtml = '<span class="thinking-wave">Thinking...</span>'
+    } else if (duration > 0) {
+      headerHtml = `Thought for ${duration.toFixed(1)}s`
+    }
     return `
       <details class="reasoning-block" data-toggle="reasoning"${isOpen ? ' open' : ''}>
-        <summary class="reasoning-header">思考过程</summary>
+        <summary class="reasoning-header">${headerHtml}</summary>
         <div class="reasoning-body">${this._escapeHtml(text)}</div>
       </details>`
+  }
+
+  _renderReasoningSegments(segments, isThinking = false, duration = 0) {
+    const visibleSegments = (segments || [])
+      .map((segment, index) => ({
+        index,
+        label: segment?.label || `思考输出 ${index + 1}`,
+        text: String(segment?.text || ''),
+        open: Boolean(segment?.open),
+        duration: Number(segment?.duration || 0),
+      }))
+      .filter((segment) => segment.text.trim())
+
+    if (visibleSegments.length === 0) return ''
+
+    return `
+      <div class="reasoning-segments">
+        ${visibleSegments.map((segment, visibleIndex) => {
+          const isCurrent = isThinking && visibleIndex === visibleSegments.length - 1
+          let headerHtml = this._escapeHtml(segment.label)
+          const displayDuration = segment.duration || (!isCurrent ? duration : 0)
+          if (isCurrent) {
+            headerHtml = '<span class="thinking-wave">Thinking...</span>'
+          } else if (displayDuration > 0) {
+            headerHtml = `${this._escapeHtml(segment.label)} · ${displayDuration.toFixed(1)}s`
+          }
+          return `
+            <details class="reasoning-block${isCurrent ? ' current' : ''}" data-toggle="reasoning" data-reasoning-index="${segment.index}"${segment.open ? ' open' : ''}>
+              <summary class="reasoning-header">${headerHtml}</summary>
+              <div class="reasoning-body">${this._escapeHtml(segment.text)}</div>
+            </details>`
+        }).join('')}
+      </div>`
+  }
+
+  _renderResponseSegments(segments) {
+    const visibleSegments = (segments || [])
+      .map((segment, index) => ({
+        label: segment?.label || `模型输出 ${index + 1}`,
+        text: String(segment?.text || ''),
+      }))
+      .filter((segment) => segment.text.trim())
+
+    if (visibleSegments.length === 0) return ''
+    if (visibleSegments.length === 1) {
+      return this._renderMarkdown(visibleSegments[0].text)
+    }
+
+    return `
+      <div class="response-segments">
+        ${visibleSegments.map((segment, index) => {
+          const label = index === visibleSegments.length - 1 ? '当前输出' : segment.label
+          return `
+            <section class="response-segment${index === visibleSegments.length - 1 ? ' current' : ''}">
+              <div class="response-segment-label">${this._escapeHtml(label)}</div>
+              <div class="response-segment-body">${this._renderMarkdown(segment.text)}</div>
+            </section>`
+        }).join('')}
+      </div>`
   }
 
   _renderNextActions(actions) {
@@ -527,7 +1092,7 @@ export class ChatPanel {
       </div>`
   }
 
-  _renderPreviewCard(preview) {
+  _renderPreviewCard(preview, isFolded = false) {
     const files = Array.isArray(preview.files) ? preview.files : []
     const readyCount = files.filter((item) => item.status === 'ready').length
     const errorCount = files.filter((item) => item.status === 'error').length
@@ -568,28 +1133,31 @@ export class ChatPanel {
     const canUndo = !preview.historic && preview.canUndo && preview.state === 'applied'
 
     return `
-      <div class="preview-card">
-        <div class="preview-card-header">
-          <div class="preview-title">本地补丁预览</div>
-          <div class="preview-meta">${this._escapeHtml(summaryText)}</div>
+      <details class="preview-card" ${isFolded ? '' : 'open'}>
+        <summary class="preview-card-header">
+          <span class="preview-title">本地补丁预览</span>
+          <span class="preview-meta">${this._escapeHtml(summaryText)}</span>
+        </summary>
+        <div class="preview-card-body">
+          ${fileList}
+          ${diffText}
+          ${note ? `<div class="preview-note ${noteClass}">${this._escapeHtml(note)}</div>` : ''}
+          ${preview.historic ? '<div class="preview-note">历史消息不恢复可应用 patch 按钮。</div>' : ''}
+          ${(canApply || canCancel || canUndo) ? `
+            <div class="preview-actions">
+              ${canCancel ? '<button class="mini-btn" data-preview-action="cancel" type="button">取消</button>' : ''}
+              ${canApply ? `<button class="mini-btn active" data-preview-action="apply" type="button">${preview.busy ? '应用中...' : '应用修改'}</button>` : ''}
+              ${canUndo ? `<button class="mini-btn" data-preview-action="undo" type="button">${preview.busy ? '撤销中...' : '撤销本次修改'}</button>` : ''}
+            </div>` : ''}
         </div>
-        ${fileList}
-        ${diffText}
-        ${note ? `<div class="preview-note ${noteClass}">${this._escapeHtml(note)}</div>` : ''}
-        ${preview.historic ? '<div class="preview-note">历史消息不恢复可应用 patch 按钮。</div>' : ''}
-        ${(canApply || canCancel || canUndo) ? `
-          <div class="preview-actions">
-            ${canCancel ? '<button class="mini-btn" data-preview-action="cancel" type="button">取消</button>' : ''}
-            ${canApply ? `<button class="mini-btn active" data-preview-action="apply" type="button">${preview.busy ? '应用中...' : '应用修改'}</button>` : ''}
-            ${canUndo ? `<button class="mini-btn" data-preview-action="undo" type="button">${preview.busy ? '撤销中...' : '撤销本次修改'}</button>` : ''}
-          </div>` : ''}
-      </div>`
+      </details>`
   }
 
   _renderStats(stats) {
     const items = []
     if (stats.input_tokens) items.push(`上下文 ${stats.input_tokens} tok`)
     if (stats.generated_tokens) items.push(`生成 ${stats.generated_tokens} tok`)
+    if (stats.tool_call_count) items.push(`工具 ${stats.tool_call_count} 次`)
     if (stats.search_count) items.push(`搜索 ${stats.search_count} 次`)
     if (stats.read_count) items.push(`读取 ${stats.read_count} 次`)
     if (stats.snippet_count) items.push(`片段 ${stats.snippet_count}`)
@@ -602,12 +1170,18 @@ export class ChatPanel {
     container.querySelectorAll('[data-toggle="summary"]').forEach((details) => {
       if (details._bound) return
       details._bound = true
-      details.addEventListener('toggle', () => {
-        const msgEl = details.closest('.message')
-        if (msgEl?._renderState) {
-          msgEl._renderState.summaryOpen = details.open
-        }
-      })
+
+      const summary = details.querySelector('summary')
+      if (summary) {
+        summary.addEventListener('click', (e) => {
+          e.preventDefault()
+          const msgEl = details.closest('.message')
+          if (msgEl?._renderState) {
+            msgEl._renderState.summaryOpen = !details.open
+            this._renderMessageState(msgEl)
+          }
+        })
+      }
     })
   }
 
@@ -615,12 +1189,23 @@ export class ChatPanel {
     container.querySelectorAll('[data-toggle="reasoning"]').forEach((details) => {
       if (details._bound) return
       details._bound = true
-      details.addEventListener('toggle', () => {
-        const msgEl = details.closest('.message')
-        if (msgEl?._renderState) {
-          msgEl._renderState.reasoningOpen = details.open
-        }
-      })
+
+      const summary = details.querySelector('summary')
+      if (summary) {
+        summary.addEventListener('click', (e) => {
+          e.preventDefault()
+          const msgEl = details.closest('.message')
+          if (msgEl?._renderState) {
+            const segmentIndex = Number.parseInt(details.dataset.reasoningIndex || '', 10)
+            if (Number.isInteger(segmentIndex) && msgEl._renderState.reasoningSegments?.[segmentIndex]) {
+              msgEl._renderState.reasoningSegments[segmentIndex].open = !details.open
+            } else {
+              msgEl._renderState.reasoningOpen = !details.open
+            }
+            this._renderMessageState(msgEl)
+          }
+        })
+      }
     })
   }
 
@@ -630,7 +1215,10 @@ export class ChatPanel {
       button._bound = true
       button.addEventListener('click', async () => {
         const messageEl = button.closest('.message')
-        const preview = messageEl?._renderState?.preview
+        const previewEntryId = button.closest('[data-preview-entry]')?.dataset.previewEntry || ''
+        const preview = previewEntryId
+          ? (messageEl?._renderState?.timeline || []).find((entry) => entry.id === previewEntryId)?.preview
+          : messageEl?._renderState?.preview
         if (!preview) return
 
         try {
@@ -701,6 +1289,10 @@ export class ChatPanel {
   _syncModeUi() {
     this.modeAskBtn?.classList.toggle('active', this.mode === 'ask')
     this.modeCodeBtn?.classList.toggle('active', this.mode === 'code')
+    if (this.modeAskBtn) {
+      const modeSwitch = this.modeAskBtn.closest('.mode-switch')
+      if (modeSwitch) modeSwitch.dataset.mode = this.mode
+    }
     this.inputEl.placeholder = this.mode === 'code'
       ? '输入修改需求，例如：把当前接口的超时处理改成显式错误提示...'
       : '输入问题，例如：分析这个项目的核心架构...'
@@ -716,18 +1308,44 @@ export class ChatPanel {
 
   _renderDiff(text) {
     if (!text) return ''
+    const ext = this.activeFile?.split('.').pop() || ''
+    const langMap = { js: 'javascript', py: 'python', java: 'java', json: 'json', sh: 'bash', html: 'html', css: 'css', xml: 'xml', ts: 'javascript' }
+    const lang = langMap[ext]
+
     return text.split('\n').map((line) => {
+      let codeClass = ''
+      let prefix = ''
+      let content = line
+
       if (line.startsWith('+') && !line.startsWith('+++')) {
-        return `<span class="diff-add">${this._escapeHtml(line)}</span>`
-      }
-      if (line.startsWith('-') && !line.startsWith('---')) {
-        return `<span class="diff-remove">${this._escapeHtml(line)}</span>`
-      }
-      if (line.startsWith('@@') || line.startsWith('---') || line.startsWith('+++')) {
+        codeClass = 'diff-add'
+        prefix = '+'
+        content = line.substring(1)
+      } else if (line.startsWith('-') && !line.startsWith('---')) {
+        codeClass = 'diff-remove'
+        prefix = '-'
+        content = line.substring(1)
+      } else if (line.startsWith('@@') || line.startsWith('---') || line.startsWith('+++')) {
         return `<span class="diff-meta">${this._escapeHtml(line)}</span>`
+      } else if (line.startsWith(' ')) {
+        prefix = ' '
+        content = line.substring(1)
       }
-      return this._escapeHtml(line)
-    }).join('\n')
+
+      let innerHtml = this._escapeHtml(content)
+      if (lang && hljs.getLanguage(lang) && content.trim()) {
+        try {
+          innerHtml = hljs.highlight(content, { language: lang }).value
+        } catch {}
+      }
+
+      const finalHtml = prefix ? `<span class="diff-prefix">${prefix}</span>${innerHtml}` : innerHtml
+
+      if (codeClass) {
+        return `<span class="${codeClass}">${finalHtml}</span>`
+      }
+      return `<span class="diff-line">${finalHtml}</span>`
+    }).join('')
   }
 
   _escapeHtml(text) {

@@ -1,0 +1,17 @@
+{
+  "source_trace": "2026-04-25_08-13-35-086",
+  "note": "production-equivalent grouped preview recheck using existing workspace_propose_edit arguments; no files were modified",
+  "file_count": 1,
+  "ready_count": 0,
+  "error_count": 1,
+  "files": [
+    {
+      "path": "app/main.py",
+      "status": "error",
+      "error": "SEARCH 未命中文件原文。",
+      "edit_count": 9,
+      "diff_length": 0,
+      "diff_preview": ""
+    }
+  ]
+}

@@ -326,7 +326,10 @@ export class FileTree {
     this.container = container
     this.tree = []
     this.fileMap = new Map() // path → entry
+    this.previewFiles = new Map() // path → pending preview entry
+    this.previewId = ''
     this.activeFile = null
+    this.projectOpen = false
     this._onFileSelect = null
   }
 
@@ -360,12 +363,146 @@ export class FileTree {
   }
 
   /** 设置文件树数据并渲染 */
-  setTree(tree) {
+  setTree(tree, { projectOpen = this.projectOpen } = {}) {
     this.tree = tree
-    this.fileMap.clear()
+    this.projectOpen = Boolean(projectOpen)
+    if (this.previewFiles.size > 0) {
+      for (const path of [...this.previewFiles.keys()]) {
+        const stillExists = this._findBaseFile(path)
+        if (stillExists) continue
+        this.previewFiles.delete(path)
+      }
+    }
     this.activeFile = null
-    this._indexFiles(tree)
     this.render()
+  }
+
+  /** 设置待应用补丁中的文件节点。仅用于预览，不代表文件已写入磁盘。 */
+  setPreviewFiles(files = [], { previewId = '' } = {}) {
+    this.previewFiles.clear()
+    this.previewId = String(previewId || '')
+    for (const file of Array.isArray(files) ? files : []) {
+      const path = this._normalizePath(file?.path)
+      if (!path || file?.status !== 'ready') continue
+      this.previewFiles.set(path, {
+        path,
+        name: path.split('/').pop(),
+        kind: 'file',
+        language: file.language || detectLanguage(path),
+        previewId: this.previewId,
+        previewStatus: file.existsBefore === false ? 'added' : 'modified',
+        previewOnly: file.existsBefore === false,
+        before: String(file.before || ''),
+        after: String(file.after || ''),
+      })
+    }
+    this.render()
+  }
+
+  clearPreviewFiles({ previewId = '' } = {}) {
+    if (previewId && this.previewId && previewId !== this.previewId) return false
+    const hadPreview = this.previewFiles.size > 0
+    const activeWasPreview = Boolean(this.activeFile && this.previewFiles.has(this.activeFile))
+    this.previewFiles.clear()
+    this.previewId = ''
+    if (activeWasPreview && !this._findBaseFile(this.activeFile)) {
+      this.activeFile = null
+    }
+    if (hadPreview) this.render()
+    return hadPreview
+  }
+
+  _normalizePath(path) {
+    return String(path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  }
+
+  _findBaseFile(path) {
+    const normalized = this._normalizePath(path)
+    let found = null
+    const walk = (entries) => {
+      for (const entry of entries || []) {
+        if (entry.kind === 'file' && this._normalizePath(entry.path) === normalized) {
+          found = entry
+          return
+        }
+        if (entry.kind === 'directory') walk(entry.children || [])
+        if (found) return
+      }
+    }
+    walk(this.tree)
+    return found
+  }
+
+  _buildDisplayTree() {
+    const cloneNode = (entry) => ({
+      ...entry,
+      children: entry.kind === 'directory'
+        ? (entry.children || []).map(cloneNode)
+        : undefined,
+    })
+    const root = (this.tree || []).map(cloneNode)
+    const nodeMap = new Map()
+
+    const index = (entries) => {
+      for (const entry of entries || []) {
+        nodeMap.set(this._normalizePath(entry.path), entry)
+        if (entry.kind === 'directory') index(entry.children || [])
+      }
+    }
+    index(root)
+
+    const ensureDir = (path) => {
+      const normalized = this._normalizePath(path)
+      if (!normalized) return { children: root }
+      if (nodeMap.has(normalized)) return nodeMap.get(normalized)
+
+      const name = normalized.split('/').pop()
+      const parentPath = normalized.includes('/') ? normalized.slice(0, normalized.lastIndexOf('/')) : ''
+      const parent = ensureDir(parentPath)
+      const node = {
+        path: normalized,
+        name,
+        kind: 'directory',
+        previewOnly: true,
+        children: [],
+      }
+      parent.children.push(node)
+      nodeMap.set(normalized, node)
+      return node
+    }
+
+    for (const preview of this.previewFiles.values()) {
+      const path = this._normalizePath(preview.path)
+      const existing = nodeMap.get(path)
+      if (existing?.kind === 'file') {
+        Object.assign(existing, {
+          previewId: preview.previewId,
+          previewStatus: preview.previewStatus,
+          previewOnly: false,
+          before: preview.before,
+          after: preview.after,
+        })
+        continue
+      }
+
+      const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+      const parent = ensureDir(parentPath)
+      const node = { ...preview, path, name: path.split('/').pop() }
+      parent.children.push(node)
+      nodeMap.set(path, node)
+    }
+
+    const sortEntries = (entries) => {
+      entries.sort((a, b) => {
+        if (a.kind !== b.kind) return a.kind === 'directory' ? -1 : 1
+        return a.name.localeCompare(b.name)
+      })
+      for (const entry of entries) {
+        if (entry.kind === 'directory') sortEntries(entry.children || [])
+      }
+    }
+    sortEntries(root)
+    return root
   }
 
   _indexFiles(entries) {
@@ -404,19 +541,27 @@ export class FileTree {
 
   /** 渲染文件树 */
   render() {
-    if (!this.tree.length) {
+    const displayTree = this._buildDisplayTree()
+    this.fileMap.clear()
+    this._indexFiles(displayTree)
+
+    if (!displayTree.length) {
+      const title = this.projectOpen ? '当前文件夹为空' : '点击「打开文件夹」加载项目'
+      const hint = this.projectOpen
+        ? '可以直接让 Agent 创建新文件或初始化项目'
+        : '工作区保留在本地，服务端只接收本轮上下文'
       this.container.innerHTML = `
         <div class="empty-state">
           <i class="codicon codicon-folder-opened"></i>
-          <p>点击「打开文件夹」加载项目</p>
-          <p class="hint">工作区保留在本地，服务端只接收本轮上下文</p>
+          <p>${this._escapeHtml(title)}</p>
+          <p class="hint">${this._escapeHtml(hint)}</p>
         </div>`
       return
     }
 
     this.container.innerHTML = ''
     const fragment = document.createDocumentFragment()
-    this._renderEntries(this.tree, fragment, 0)
+    this._renderEntries(displayTree, fragment, 0)
     this.container.appendChild(fragment)
   }
 
@@ -461,15 +606,22 @@ export class FileTree {
   _renderFile(entry, parent, depth) {
     const item = document.createElement('div')
     item.className = 'tree-item file'
+    if (entry.previewStatus) {
+      item.classList.add('preview-file-node', `preview-${entry.previewStatus}`)
+    }
     if (entry.path === this.activeFile) item.classList.add('active')
     item.dataset.path = entry.path
 
     const iconClass = getFileIconClass(entry.name)
+    const badge = entry.previewStatus
+      ? `<span class="tree-preview-badge" title="${this._escapeHtml(entry.previewStatus === 'added' ? '待新增文件' : '待修改文件')}">${entry.previewStatus === 'added' ? 'A' : 'M'}</span>`
+      : ''
     item.innerHTML = `
       ${'<span class="indent"></span>'.repeat(depth)}
       <span class="chevron hidden"></span>
       <span class="icon ${iconClass}"><i class="codicon codicon-file"></i></span>
-      <span class="name">${this._escapeHtml(entry.name)}</span>`
+      <span class="name">${this._escapeHtml(entry.name)}</span>
+      ${badge}`
 
     item.addEventListener('click', (e) => {
       e.stopPropagation()

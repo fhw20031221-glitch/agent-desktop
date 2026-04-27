@@ -11,6 +11,12 @@ contextBridge.exposeInMainWorld('agentApi', {
     searchProject(query, limit = 8) {
       return ipcRenderer.invoke('workspace:searchProject', { query, limit })
     },
+    listMcpTools() {
+      return ipcRenderer.invoke('workspace:listMcpTools')
+    },
+    callMcpTool(name, args = {}) {
+      return ipcRenderer.invoke('workspace:callMcpTool', { name, args })
+    },
     previewEditPlan(payload) {
       return ipcRenderer.invoke('workspace:previewEditPlan', payload)
     },
@@ -46,6 +52,12 @@ contextBridge.exposeInMainWorld('agentApi', {
     },
   },
 
+  debug: {
+    getAgentLogPath() {
+      return ipcRenderer.invoke('debug:getAgentLogPath')
+    },
+  },
+
   chat: {
     createSession(payload) {
       return ipcRenderer.invoke('chat:createSession', payload)
@@ -62,13 +74,14 @@ contextBridge.exposeInMainWorld('agentApi', {
     listModels() {
       return ipcRenderer.invoke('chat:listModels')
     },
-    startAskStream({ sessionId, payload, onActivity, onPartialResponse, onReasoning, onDone, onError }) {
+    startAgentTurnStream({ payload, onWorking, onToolCall, onPartialResponse, onReasoning, onDone, onError }) {
       const streamId = `stream-${Date.now()}-${Math.random().toString(16).slice(2)}`
       const channel = `chat:stream:${streamId}`
 
       const handler = (_event, data) => {
         if (!data) return
-        if (data.type === 'activity') onActivity?.(data.payload)
+        if (data.type === 'working') onWorking?.(data.payload)
+        else if (data.type === 'tool_call') onToolCall?.(data.tool_call)
         else if (data.type === 'partial') onPartialResponse?.(data.text)
         else if (data.type === 'reasoning') onReasoning?.(data.text)
         else if (data.type === 'result') {
@@ -87,16 +100,16 @@ contextBridge.exposeInMainWorld('agentApi', {
       }
 
       ipcRenderer.on(channel, handler)
-      ipcRenderer.invoke('chat:startAskStream', { streamId, sessionId, payload }).then((result) => {
+      ipcRenderer.invoke('chat:startAgentTurnStream', { streamId, payload }).then((result) => {
         if (!result?.ok) {
           cleanup()
-          onError?.(new Error(result?.error || '启动流失败'))
+          onError?.(new Error(result?.error || '启动 Agent Turn 失败'))
         }
       })
 
       return {
         abort() {
-          ipcRenderer.invoke('chat:abortAskStream', { streamId })
+          ipcRenderer.invoke('chat:abortStream', { streamId })
           cleanup()
         },
       }

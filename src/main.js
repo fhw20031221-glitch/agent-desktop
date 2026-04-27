@@ -1,10 +1,10 @@
 import Split from 'split.js'
 import './style.css'
 
-import { FileTree, buildTreeFromWorkspaceEntries } from './components/file-tree.js'
+import { FileTree, buildTreeFromWorkspaceEntries, detectLanguage } from './components/file-tree.js'
 import { CodeEditor } from './components/code-editor.js'
 import { ChatPanel } from './components/chat-panel.js'
-import { desktopWorkspace } from './lib/desktop-api.js'
+import { desktopDebug, desktopWorkspace } from './lib/desktop-api.js'
 import {
   bootstrapAuth,
   createAdminModel,
@@ -22,7 +22,7 @@ import {
   registerUser,
   setUserQuotaLimit,
   setUserRemainingQuota,
-  startAskStream,
+  startAgentTurnStream,
   updateAdminModel,
   updateUserStatus,
 } from './server/client.js'
@@ -38,10 +38,13 @@ import {
   setUser,
 } from './auth/session-store.js'
 import { buildRepoMapText } from './workspace/repo-map.js'
-import { buildSnippets, collectRelevantPaths } from './workspace/search.js'
-import { collectContextRequestSnippets, mergeSnippets } from './workspace/context-request.js'
+import { runAgentLoop } from './workspace/agent-runner.js'
 
+// 桌面端桥接 API：与 Electron preload 暴露的能力通信。
 const workspaceApi = desktopWorkspace()
+const debugApi = desktopDebug()
+
+// 前端主状态：只保存“当前打开项目”的运行时信息，不持久化到磁盘。
 const appState = {
   projectName: '',
   projectRoot: '',
@@ -92,6 +95,7 @@ const statusUserEl = document.getElementById('status-user')
 const loginBtn = document.getElementById('login-btn')
 const logoutBtn = document.getElementById('logout-btn')
 const newSessionBtn = document.getElementById('new-session-btn')
+const sessionSelect = document.getElementById('session-select')
 const adminBtn = document.getElementById('admin-btn')
 const authDialog = document.getElementById('auth-dialog')
 const authUsername = document.getElementById('auth-username')
@@ -123,10 +127,22 @@ const adminModelDefault = document.getElementById('admin-model-default')
 let isLoginMode = true
 let isDarkMode = true
 
+// 运行期控制变量：
+// - fileOpenRequestId: 避免异步读文件回包乱序覆盖
+// - activeStream / activeRunId: 用于取消当前生成
+// - sessionRenderCache: 会话切换时保留聊天 UI 渲染状态
 let fileOpenRequestId = 0
 let activeStream = null
 let activeStreamHandle = null
 let activeRunId = ''
+let activeEditPreview = null
+const sessionRenderCache = new Map()
+const sessionTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+})
 
 function abortActiveStream(message = '已停止生成。') {
   activeRunId = ''
@@ -144,9 +160,134 @@ function normalizeProjectPath(projectPath) {
   return String(projectPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
 }
 
+function nextPreviewId() {
+  return `preview-${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
 function updateProjectHeader(projectName, projectRoot = '') {
   projectNameEl.textContent = projectName ? `📂 ${projectName}` : '未加载项目'
   projectNameEl.title = projectRoot || projectName || ''
+}
+
+function parseSessionTime(session) {
+  const candidates = [
+    session?.updated_at,
+    session?.updatedAt,
+    session?.last_message_at,
+    session?.lastMessageAt,
+    session?.created_at,
+    session?.createdAt,
+  ]
+  for (const raw of candidates) {
+    const parsed = Date.parse(String(raw || ''))
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return 0
+}
+
+// 统一清洗会话列表：去重 + 按最近活跃时间倒序，保证下拉框和默认选择一致。
+function normalizeSessions(list) {
+  const source = Array.isArray(list) ? list : []
+  const seen = new Set()
+  const sessions = []
+  for (const item of source) {
+    const id = String(item?.id || '').trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    sessions.push(item)
+  }
+  sessions.sort((a, b) => parseSessionTime(b) - parseSessionTime(a))
+  return sessions
+}
+
+function formatSessionLabel(session, index) {
+  const title = String(session?.title || '').trim() || `会话 ${index + 1}`
+  const timestamp = parseSessionTime(session)
+  if (!timestamp) return title
+  return `${title} · ${sessionTimeFormatter.format(new Date(timestamp))}`
+}
+
+function renderSessionSelect(preferredSessionId = '') {
+  if (!sessionSelect) return
+  const { user, sessions, currentSessionId } = getSessionState()
+  sessionSelect.innerHTML = ''
+  if (!user) {
+    const option = document.createElement('option')
+    option.value = ''
+    option.textContent = '未登录'
+    sessionSelect.appendChild(option)
+    sessionSelect.disabled = true
+    sessionSelect.value = ''
+    return
+  }
+  if (!sessions.length) {
+    const option = document.createElement('option')
+    option.value = ''
+    option.textContent = '暂无会话'
+    sessionSelect.appendChild(option)
+    sessionSelect.disabled = true
+    sessionSelect.value = ''
+    return
+  }
+
+  const preferredId = String(preferredSessionId || '').trim()
+  for (let index = 0; index < sessions.length; index += 1) {
+    const session = sessions[index]
+    const option = document.createElement('option')
+    option.value = String(session.id)
+    option.textContent = formatSessionLabel(session, index)
+    sessionSelect.appendChild(option)
+  }
+  sessionSelect.disabled = false
+
+  const fallbackId = sessions.some((item) => item.id === currentSessionId)
+    ? currentSessionId
+    : sessions[0].id
+  const selectedId = sessions.some((item) => item.id === preferredId) ? preferredId : fallbackId
+  sessionSelect.value = selectedId
+}
+
+async function refreshSessionList({ preferredSessionId = '' } = {}) {
+  const sessions = normalizeSessions(await listChatSessions())
+  setSessions(sessions)
+  renderSessionSelect(preferredSessionId)
+  return sessions
+}
+
+// 缓存当前会话的消息渲染态（时间线/预览卡片展开态等），
+// 避免切回历史会话时退化成“纯文本历史”。
+function cacheSessionRenderState(sessionId) {
+  const normalizedId = String(sessionId || '').trim()
+  if (!normalizedId) return
+  const snapshots = chatPanel.captureHistoryState?.()
+  if (Array.isArray(snapshots)) {
+    sessionRenderCache.set(normalizedId, snapshots)
+  }
+}
+
+// 切换会话时，优先恢复本地缓存的渲染状态；若无缓存再向服务端拉取历史消息。
+async function switchToSession(sessionId, { abortRunning = false } = {}) {
+  const normalizedId = String(sessionId || '').trim()
+  if (!normalizedId) return ''
+  if (abortRunning && (activeRunId || activeStream || activeStreamHandle)) {
+    abortActiveStream('已切换会话，停止当前生成。')
+  }
+  const currentSessionId = String(getSessionState().currentSessionId || '').trim()
+  if (currentSessionId && currentSessionId !== normalizedId) {
+    cacheSessionRenderState(currentSessionId)
+  }
+  setCurrentSessionId(normalizedId)
+  renderSessionSelect(normalizedId)
+
+  if (sessionRenderCache.has(normalizedId)) {
+    chatPanel.appendHistory(sessionRenderCache.get(normalizedId))
+    return normalizedId
+  }
+
+  const messages = await getSessionMessages(normalizedId)
+  chatPanel.appendHistory(messages)
+  cacheSessionRenderState(normalizedId)
+  return normalizedId
 }
 
 function updateAuthUi() {
@@ -167,6 +308,7 @@ function updateAuthUi() {
     loginBtn.style.display = ''
     logoutBtn.style.display = 'none'
   }
+  renderSessionSelect()
 }
 
 function escapeHtml(text) {
@@ -201,6 +343,9 @@ function updateRepoMap() {
 
 function resetWorkspaceForProject() {
   fileOpenRequestId += 1
+  activeEditPreview = null
+  fileTree.clearPreviewFiles?.()
+  codeEditor.clearEditPreview?.({ restoreActive: false })
   codeEditor.clearTabs()
   chatPanel.reset()
   chatPanel.setActiveFile('')
@@ -250,13 +395,18 @@ function buildPreviewModel(previewResult, edits) {
   )
 
   return {
+    id: nextPreviewId(),
     interactive: true,
     state: 'pending',
     busy: false,
     canApply: applicableEdits.length > 0,
     canUndo: false,
     summaryText: `可应用 ${readyFiles.length} 个文件${previewResult?.errorCount ? `，失败 ${previewResult.errorCount} 个` : ''}`,
-    note: applicableEdits.length > 0 ? '' : '没有可应用的本地修改。',
+    note: applicableEdits.length > 0
+      ? ''
+      : previewResult?.errorCount
+        ? '编辑预览失败，已把失败原因回灌给模型用于重新生成。'
+        : '没有可应用的本地修改。',
     files,
     diffText: readyFiles.map((item) => item.diffText).filter(Boolean).join('\n\n'),
     applicableEdits,
@@ -268,10 +418,155 @@ function buildPreviewModel(previewResult, edits) {
   }
 }
 
+function restoreEditorStatusLanguage() {
+  const activePath = codeEditor.getActivePath()
+  const activeEntry = activePath ? fileTree.getFileEntry(activePath) : null
+  if (activeEntry?.language) {
+    statusLanguage.innerHTML = `<i class="codicon codicon-symbol-keyword"></i> ${activeEntry.language}`
+  } else {
+    statusLanguage.innerHTML = '<i class="codicon codicon-symbol-keyword"></i> —'
+  }
+}
+
+function showProjectEditPreview(preview, projectPath = '') {
+  if (!preview) return false
+  if (activeEditPreview?.id !== preview.id) {
+    activeEditPreview = preview
+    fileTree.setPreviewFiles?.(preview.files || [], { previewId: preview.id })
+  }
+  const shown = codeEditor.showEditPreview?.(preview, { path: projectPath })
+  if (!shown?.path) return false
+  fileTree.setActiveFile(shown.path)
+  const language = shown.language || detectLanguage(shown.path)
+  statusLanguage.innerHTML = `<i class="codicon codicon-diff"></i> 预览 ${language}`
+  return true
+}
+
+function clearProjectEditPreview(preview = null) {
+  const previewId = preview?.id || activeEditPreview?.id || ''
+  const clearedEditor = codeEditor.clearEditPreview?.({ previewId })
+  const clearedTree = fileTree.clearPreviewFiles?.({ previewId })
+  if (!previewId || activeEditPreview?.id === previewId) {
+    activeEditPreview = null
+  }
+  if (clearedEditor || clearedTree) restoreEditorStatusLanguage()
+  return Boolean(clearedEditor || clearedTree)
+}
+
+function attachPreviewActions(preview) {
+  if (!preview) return preview
+  preview.onApply = async () => {
+    const applyResult = await workspaceApi.applyEditPlan({
+      edits: preview.applicableEdits,
+      baseHashes: preview.baseHashes,
+    })
+    const updatedCount = applyResult.updatedFiles?.length || 0
+    const errorCount = applyResult.errors?.length || 0
+    preview.historyId = applyResult.historyId || ''
+    preview.canUndo = Boolean(preview.historyId) && updatedCount > 0
+    if (errorCount > 0 && updatedCount === 0) {
+      throw new Error(applyResult.errors.join('\n'))
+    }
+    clearProjectEditPreview(preview)
+    if (applyResult.updatedFiles?.length) {
+      refreshOpenFiles(applyResult.updatedFiles, applyResult.removedPaths || [])
+      chatPanel.addLocalSystemMessage({
+        title: '本地修改已应用',
+        body: errorCount > 0
+          ? `已成功写入 ${updatedCount} 个文件，另有 ${errorCount} 个文件未应用。`
+          : `已成功写入 ${updatedCount} 个文件。`,
+        paths: applyResult.updatedFiles.map((item) => item.path),
+      })
+    }
+    if (errorCount > 0) {
+      return `已应用 ${updatedCount} 个文件的修改，另有 ${errorCount} 个文件失败`
+    }
+    return `已应用 ${updatedCount} 个文件的修改`
+  }
+  preview.onCancel = async () => {
+    clearProjectEditPreview(preview)
+    return '已取消本地应用'
+  }
+  preview.onUndo = async () => {
+    if (!preview.historyId) {
+      throw new Error('当前没有可撤销的修改记录。')
+    }
+    clearProjectEditPreview(preview)
+    const undoResult = await workspaceApi.undoApply({ historyId: preview.historyId })
+    const restoredCount = undoResult.updatedFiles?.length || 0
+    const removedCount = undoResult.removedPaths?.length || 0
+    if (restoredCount > 0 || removedCount > 0) {
+      refreshOpenFiles(undoResult.updatedFiles || [], undoResult.removedPaths || [])
+      chatPanel.addLocalSystemMessage({
+        title: '已撤销本地修改',
+        body: `恢复 ${restoredCount} 个文件，删除 ${removedCount} 个新增文件。`,
+        paths: [
+          ...(undoResult.updatedFiles || []).map((item) => item.path),
+          ...(undoResult.removedPaths || []),
+        ],
+      })
+    }
+    if (undoResult.errors?.length) {
+      throw new Error(undoResult.errors.join('\n'))
+    }
+    preview.canUndo = false
+    return `已撤销本次修改：恢复 ${restoredCount} 个文件，删除 ${removedCount} 个新增文件`
+  }
+  return preview
+}
+
+function buildPreviewFromProposedEdit(proposedEdit) {
+  if (!proposedEdit?.preview) return null
+  const preview = buildPreviewModel(proposedEdit.preview, proposedEdit.edits || [])
+  if (proposedEdit.summary && preview.canApply) {
+    preview.note = proposedEdit.summary
+  } else if (proposedEdit.error) {
+    preview.note = proposedEdit.error
+  }
+  return attachPreviewActions(preview)
+}
+
+function startAgentTurnAsPromise({ payload, streamHandle, recordActivity, isRunActive, turnIndex = 0 }) {
+  return new Promise((resolve, reject) => {
+    if (!isRunActive()) {
+      reject(new Error('本次请求已停止'))
+      return
+    }
+    streamHandle.startResponseSegment?.({
+      label: turnIndex === 0 ? '模型输出' : `模型输出 ${turnIndex + 1}`,
+    })
+    activeStream = startAgentTurnStream({
+      payload,
+      onWorking: (activity) => {
+        if (!isRunActive()) return
+        recordActivity(activity)
+      },
+      onReasoning: (text) => {
+        if (!isRunActive()) return
+        streamHandle.reasoning(text)
+      },
+      onPartialResponse: (text) => {
+        if (!isRunActive()) return
+        streamHandle.setPartial(text)
+      },
+      onDone: (result) => {
+        if (!isRunActive()) return
+        activeStream = null
+        resolve(result)
+      },
+      onError: (err) => {
+        if (!isRunActive()) return
+        activeStream = null
+        reject(err)
+      },
+    })
+  })
+}
+
 function rebuildWorkspaceTree() {
   const tree = buildTreeFromWorkspaceEntries(appState.workspaceEntries || [])
   const activePath = codeEditor.getActivePath()
-  fileTree.setTree(tree)
+  fileTree.setTree(tree, { projectOpen: Boolean(appState.projectRoot) })
   if (activePath && fileTree.getFileEntry(activePath)) {
     fileTree.setActiveFile(activePath)
   }
@@ -389,10 +684,7 @@ function renderAdminModels(models) {
     <table class="admin-grid">
       <thead>
         <tr>
-          <th>标识</th>
-          <th>展示名</th>
-          <th>上游模型</th>
-          <th>Base URL</th>
+          <th>模型名</th>
           <th>默认</th>
           <th>启用</th>
           <th>操作</th>
@@ -401,10 +693,7 @@ function renderAdminModels(models) {
       <tbody>
         ${models.map((model) => `
           <tr data-model-id="${escapeHtml(model.id)}">
-            <td>${escapeHtml(model.model_key)}</td>
-            <td>${escapeHtml(model.display_name)}</td>
-            <td>${escapeHtml(model.upstream_model)}</td>
-            <td class="admin-nowrap">${escapeHtml(model.base_url)}</td>
+            <td>${escapeHtml(model.display_name || model.model_key)}</td>
             <td>${model.is_default ? '是' : '否'}</td>
             <td>${model.is_enabled ? '是' : '否'}</td>
             <td class="admin-actions-cell">
@@ -480,7 +769,7 @@ async function openFolder() {
 
     resetWorkspaceForProject()
     updateProjectHeader(result.projectName, result.projectRoot)
-    fileTree.setTree(buildTreeFromWorkspaceEntries(result.entries || []))
+    fileTree.setTree(buildTreeFromWorkspaceEntries(result.entries || []), { projectOpen: true })
     statusFileCount.innerHTML = `<i class="codicon codicon-device-desktop"></i> ${result.fileCount} 个本地文件`
     updateRepoMap()
 
@@ -500,66 +789,65 @@ async function ensureSessionReady() {
   }
   if (state.currentSessionId) return state.currentSessionId
 
-  const sessions = await listChatSessions()
-  setSessions(sessions)
-  let selected = sessions?.[0]
-  if (!selected) {
-    selected = await createChatSession({
-      title: appState.projectName ? `${appState.projectName} 问答` : '新对话',
-      project_name: appState.projectName || null,
-    })
+  const session = await createFreshSession({ abortRunning: false })
+  if (!session?.id) {
+    throw new Error('会话初始化失败')
   }
-  setCurrentSessionId(selected.id)
-  const messages = await getSessionMessages(selected.id)
-  chatPanel.appendHistory(messages)
-  return selected.id
+  return session.id
 }
 
-async function createFreshSession() {
-  const { user } = getSessionState()
+// 创建“干净的新会话”，并立即切换到该会话。
+async function createFreshSession({ abortRunning = true } = {}) {
+  const { user, sessions } = getSessionState()
   if (!user) {
     authDialog.classList.remove('hidden')
-    return
+    return null
   }
   const session = await createChatSession({
     title: appState.projectName ? `${appState.projectName} 新对话` : '新对话',
     project_name: appState.projectName || null,
   })
-  setCurrentSessionId(session.id)
-  chatPanel.appendHistory([])
+  setSessions(normalizeSessions([session, ...(Array.isArray(sessions) ? sessions : [])]))
+  await switchToSession(session.id, { abortRunning })
+  await refreshSessionList({ preferredSessionId: session.id }).catch(() => {})
+  return session
 }
 
+// 单次发送主流程：
+// 1) 准备会话与上下文
+// 2) 进入 runAgentLoop（可多轮工具调用）
+// 3) 把过程与最终结果渲染到聊天时间线
 async function handleSend({ question, mode }) {
   let streamHandle = null
   const runId = `run-${Date.now()}-${Math.random().toString(16).slice(2)}`
   const isRunActive = () => activeRunId === runId
   try {
-    if (!appState.workspaceEntries.length) {
+    if (!appState.projectRoot) {
       throw new Error('请先打开本地项目')
     }
 
+    const conversationHistory = chatPanel.captureHistoryState?.() || []
     abortActiveStream('已停止上一次生成。')
     activeRunId = runId
     streamHandle = chatPanel.beginAssistantStream({ mode })
     activeStreamHandle = streamHandle
 
     const localActivities = []
-    const remoteActivities = []
-    const recordActivity = (activity, target = localActivities) => {
+    const recordActivity = (activity) => {
       const normalized = {
-        phase: String(activity?.phase || 'thinking'),
+        phase: String(activity?.phase || 'agent'),
         title: String(activity?.title || '处理中'),
         detail: String(activity?.detail || ''),
         status: String(activity?.status || 'done'),
       }
-      target.push(normalized)
+      localActivities.push(normalized)
       streamHandle.addActivity(normalized)
       return normalized
     }
 
     recordActivity({
       phase: 'system',
-      title: '准备请求',
+      title: '准备 Agent',
       detail: '正在检查登录状态与会话',
       status: 'running',
     })
@@ -572,31 +860,6 @@ async function handleSend({ question, mode }) {
       status: 'done',
     })
 
-    const relevantPaths = await collectRelevantPaths({
-      question,
-      activeFile: codeEditor.getActivePath(),
-      chatFiles: chatPanel.chatFiles,
-      searchFn: (query, limit) => workspaceApi.searchProject(query, limit),
-    })
-    if (!isRunActive()) return
-    recordActivity({
-      phase: 'local',
-      title: '本地检索上下文',
-      detail: `已选中 ${relevantPaths.length} 个候选文件`,
-      status: 'done',
-    })
-
-    const snippets = await buildSnippets(relevantPaths, (projectPath) => workspaceApi.readProjectFile(projectPath))
-    if (!isRunActive()) return
-    let currentSnippets = snippets
-    let contextRetryAttempted = false
-    recordActivity({
-      phase: 'local',
-      title: '读取代码片段',
-      detail: `已读取 ${snippets.length} 个本地代码片段`,
-      status: 'done',
-    })
-
     const repoMapText = buildRepoMapText({
       projectName: appState.projectName,
       entries: appState.workspaceEntries,
@@ -604,207 +867,71 @@ async function handleSend({ question, mode }) {
       chatFiles: chatPanel.chatFiles,
     })
     chatPanel.setRepoMap(repoMapText)
-    recordActivity({
-      phase: 'local',
-      title: '生成编辑提示词',
-      detail: '已整理 repo-map、最近会话与本地工作区上下文',
-      status: 'done',
-    })
 
-    const buildStreamPayload = () => ({
-      mode,
-      model_key: getSessionState().selectedModelKey || undefined,
+    let streamedPreviewCount = 0
+    // runAgentLoop 会在“模型输出 ↔ 工具调用”之间循环，直到无工具调用或达到上限。
+    const outcome = await runAgentLoop({
       question,
-      project_name: appState.projectName,
-      active_file: codeEditor.getActivePath(),
-      chat_files: chatPanel.chatFiles,
-      repo_map_text: repoMapText,
-      snippets: currentSnippets,
-      context_retry: contextRetryAttempted || undefined,
+      mode,
+      sessionId,
+      modelKey: getSessionState().selectedModelKey || undefined,
+      projectName: appState.projectName,
+      activeFile: codeEditor.getActivePath(),
+      chatFiles: chatPanel.chatFiles,
+      repoMapText,
+      conversationHistory,
+      listTools: () => workspaceApi.listMcpTools(),
+      callTool: (name, args) => workspaceApi.callMcpTool(name, args),
+      startTurn: (payload, turnContext = {}) => startAgentTurnAsPromise({
+        payload,
+        streamHandle,
+        recordActivity,
+        isRunActive,
+        turnIndex: turnContext.round || 0,
+      }),
+      onActivity: recordActivity,
+      onPartial: (text) => streamHandle.setPartial(text),
+      onReasoning: (text) => streamHandle.reasoning(text),
+      onProposedEdit: (proposedEdit) => {
+        const preview = buildPreviewFromProposedEdit(proposedEdit)
+        if (!preview) return
+        streamedPreviewCount += 1
+        showProjectEditPreview(preview)
+        streamHandle.preview?.(preview)
+      },
+      maxToolRounds: 8,
+    })
+    if (!isRunActive()) return
+
+    const preview = streamedPreviewCount > 0 ? null : buildPreviewFromProposedEdit(outcome.proposedEdit)
+    if (preview) showProjectEditPreview(preview)
+    const result = outcome.result || {
+      mode,
+      response: '模型未返回内容。',
+      execution_summary: { steps: [] },
+      next_actions: [],
+      stats: {},
+    }
+
+    streamHandle.finish({
+      ...result,
+      mode: result.mode || mode,
+      execution_summary: mergeExecutionSummary(result.execution_summary, localActivities),
+      preview,
     })
 
-    const startRequestStream = () => {
-      if (!isRunActive()) return
-      activeStream = startAskStream({
-        sessionId,
-        payload: buildStreamPayload(),
-        onActivity: (activity) => {
-          if (!isRunActive()) return
-          recordActivity(activity, remoteActivities)
-        },
-        onReasoning: (text) => {
-          if (!isRunActive()) return
-          streamHandle.reasoning(text)
-        },
-        onPartialResponse: (text) => {
-          if (!isRunActive()) return
-          if (mode === 'ask') {
-            streamHandle.setPartial(text)
-          }
-        },
-        onDone: async (result) => {
-          if (!isRunActive()) return
-          const resolvedMode = result.mode || mode
-          let preview = null
-          let extraSteps = []
+    activeStream = null
+    activeStreamHandle = null
+    activeRunId = ''
 
-        if (
-          resolvedMode === 'code'
-          && result.edit_plan?.status === 'needs_context'
-          && !contextRetryAttempted
-        ) {
-          const contextStartStep = {
-            phase: 'local',
-            title: 'CONTEXT_REQUEST',
-            detail: result.edit_plan.explanation || '模型请求读取更多相关文件',
-            status: 'done',
-          }
-          recordActivity(contextStartStep)
-
-          const contextResult = await collectContextRequestSnippets({
-            editPlan: result.edit_plan,
-            question,
-            existingSnippets: currentSnippets,
-            searchFn: (query, limit) => workspaceApi.searchProject(query, limit),
-            readFileFn: (projectPath) => workspaceApi.readProjectFile(projectPath),
-          })
-          if (!isRunActive()) return
-
-          const addedSnippets = contextResult.snippets || []
-          recordActivity({
-            phase: 'local',
-            title: '补充本地上下文',
-            detail: addedSnippets.length
-              ? `已追加 ${addedSnippets.length} 个片段，准备重试生成`
-              : '未找到更多可读取上下文，保留模型说明',
-            status: 'done',
-          })
-
-          if (addedSnippets.length) {
-            currentSnippets = mergeSnippets(currentSnippets, addedSnippets)
-            contextRetryAttempted = true
-            recordActivity({
-              phase: 'local',
-              title: '重试代码生成',
-              detail: `携带 ${currentSnippets.length} 个上下文片段重新请求模型`,
-              status: 'done',
-            })
-            startRequestStream()
-            return
-          }
-        }
-
-        if (
-          resolvedMode === 'code'
-          && result.edit_plan?.status === 'ready'
-          && Array.isArray(result.edit_plan.edits)
-          && result.edit_plan.edits.length > 0
-        ) {
-          const previewStartStep = {
-            phase: 'local',
-            title: '生成本地预览',
-            detail: `正在为 ${new Set(result.edit_plan.edits.map((item) => normalizeProjectPath(item.path))).size} 个文件生成 diff`,
-            status: 'running',
-          }
-          streamHandle.addActivity(previewStartStep)
-
-          const previewResult = await workspaceApi.previewEditPlan({ edits: result.edit_plan.edits })
-          if (!isRunActive()) return
-          const previewDoneStep = {
-            phase: 'local',
-            title: '生成本地预览',
-            detail: previewResult.readyCount > 0
-              ? `已生成 ${previewResult.readyCount} 个文件的补丁预览${previewResult.errorCount ? `，${previewResult.errorCount} 个失败` : ''}`
-              : '没有生成可应用的本地补丁预览',
-            status: previewResult.readyCount > 0 ? 'done' : 'error',
-          }
-          extraSteps = [previewStartStep, previewDoneStep]
-          streamHandle.addActivity(previewDoneStep)
-          preview = buildPreviewModel(previewResult, result.edit_plan.edits)
-          preview.onApply = async () => {
-            const applyResult = await workspaceApi.applyEditPlan({
-              edits: preview.applicableEdits,
-              baseHashes: preview.baseHashes,
-            })
-            const updatedCount = applyResult.updatedFiles?.length || 0
-            const errorCount = applyResult.errors?.length || 0
-            preview.historyId = applyResult.historyId || ''
-            preview.canUndo = Boolean(preview.historyId) && updatedCount > 0
-            if (applyResult.updatedFiles?.length) {
-              refreshOpenFiles(applyResult.updatedFiles, applyResult.removedPaths || [])
-              chatPanel.addLocalSystemMessage({
-                title: '本地修改已应用',
-                body: errorCount > 0
-                  ? `已成功写入 ${updatedCount} 个文件，另有 ${errorCount} 个文件未应用。`
-                  : `已成功写入 ${updatedCount} 个文件。`,
-                paths: applyResult.updatedFiles.map((item) => item.path),
-              })
-            }
-            if (errorCount > 0 && updatedCount === 0) {
-              throw new Error(applyResult.errors.join('\n'))
-            }
-            if (errorCount > 0) {
-              return `已应用 ${updatedCount} 个文件的修改，另有 ${errorCount} 个文件失败`
-            }
-            return `已应用 ${updatedCount} 个文件的修改`
-          }
-          preview.onCancel = async () => '已取消本地应用'
-          preview.onUndo = async () => {
-            if (!preview.historyId) {
-              throw new Error('当前没有可撤销的修改记录。')
-            }
-            const undoResult = await workspaceApi.undoApply({ historyId: preview.historyId })
-            const restoredCount = undoResult.updatedFiles?.length || 0
-            const removedCount = undoResult.removedPaths?.length || 0
-            if (restoredCount > 0 || removedCount > 0) {
-              refreshOpenFiles(undoResult.updatedFiles || [], undoResult.removedPaths || [])
-              chatPanel.addLocalSystemMessage({
-                title: '已撤销本地修改',
-                body: `恢复 ${restoredCount} 个文件，删除 ${removedCount} 个新增文件。`,
-                paths: [
-                  ...(undoResult.updatedFiles || []).map((item) => item.path),
-                  ...(undoResult.removedPaths || []),
-                ],
-              })
-            }
-            if (undoResult.errors?.length) {
-              throw new Error(undoResult.errors.join('\n'))
-            }
-            preview.canUndo = false
-            return `已撤销本次修改：恢复 ${restoredCount} 个文件，删除 ${removedCount} 个新增文件`
-          }
-        }
-
-          streamHandle.finish({
-            ...result,
-            mode: resolvedMode,
-            execution_summary: mergeExecutionSummary(result.execution_summary, [...localActivities, ...remoteActivities], extraSteps),
-            preview,
-          })
-          if (isRunActive()) {
-            activeStream = null
-            activeStreamHandle = null
-            activeRunId = ''
-          }
-
-          if (result.quota_remaining_tokens != null) {
-            const quota = await getMyQuota().catch(() => null)
-            if (quota) {
-              setQuota(quota)
-              updateAuthUi()
-            }
-          }
-        },
-        onError: (err) => {
-          if (!isRunActive()) return
-          streamHandle.error(err.message || '请求失败')
-          activeStream = null
-          activeStreamHandle = null
-          activeRunId = ''
-        },
-      })
+    if (result.quota_remaining_tokens != null) {
+      const quota = await getMyQuota().catch(() => null)
+      if (quota) {
+        setQuota(quota)
+        updateAuthUi()
+      }
     }
-    startRequestStream()
+    cacheSessionRenderState(getSessionState().currentSessionId)
   } catch (err) {
     if (activeStreamHandle === streamHandle) {
       activeStream = null
@@ -816,14 +943,21 @@ async function handleSend({ question, mode }) {
     } else {
       chatPanel.addAssistantMessage(`❌ ${err.message}`)
     }
+    cacheSessionRenderState(getSessionState().currentSessionId)
   }
 }
 
+// 应用启动入口：
+// - 读取服务端配置
+// - 自动恢复登录态
+// - 初始化模型与会话
 async function bootstrap() {
   const serverConfig = await getServerConfig().catch(() => null)
   if (serverConfig) {
     setServerConfig(serverConfig)
-    chatPanel.setSettingsMeta(`当前服务端：${serverConfig.baseUrl} · HTTP 固定直连`)
+    const debugLog = await debugApi.getAgentLogPath().catch(() => null)
+    const debugSuffix = debugLog?.enabled ? ` · Agent debug: ${debugLog.path}` : ''
+    chatPanel.setSettingsMeta(`当前服务端：${serverConfig.baseUrl} · HTTP 固定直连${debugSuffix}`)
   }
 
   const boot = await bootstrapAuth().catch(() => null)
@@ -836,6 +970,7 @@ async function bootstrap() {
     }))
     setQuota(quota)
     await refreshModels().catch(() => {})
+    await refreshSessionList().catch(() => {})
     await ensureSessionReady().catch(() => {})
   } else {
     chatPanel.setModels([], '')
@@ -843,7 +978,13 @@ async function bootstrap() {
   updateAuthUi()
 }
 
-fileTree.onFileSelect((projectPath) => openLocalFile(projectPath))
+fileTree.onFileSelect((projectPath, entry) => {
+  if (entry?.previewId && activeEditPreview?.id === entry.previewId) {
+    showProjectEditPreview(activeEditPreview, projectPath)
+    return
+  }
+  openLocalFile(projectPath)
+})
 codeEditor.onCursorChange(({ line, column }) => {
   statusCursor.textContent = `Ln ${line}, Col ${column}`
 })
@@ -867,6 +1008,14 @@ chatPanel.setContextFilesChangeHandler(() => {
 document.getElementById('open-folder-btn').addEventListener('click', openFolder)
 document.getElementById('welcome-open-btn').addEventListener('click', openFolder)
 newSessionBtn.addEventListener('click', () => createFreshSession().catch((err) => alert(err.message)))
+sessionSelect?.addEventListener('change', () => {
+  const sessionId = sessionSelect.value
+  if (!sessionId) return
+  switchToSession(sessionId, { abortRunning: true }).catch((err) => {
+    alert(`切换会话失败: ${err.message}`)
+    renderSessionSelect(getSessionState().currentSessionId)
+  })
+})
 
 loginBtn.addEventListener('click', () => authDialog.classList.remove('hidden'))
 document.getElementById('auth-cancel-btn').addEventListener('click', () => authDialog.classList.add('hidden'))
@@ -913,7 +1062,12 @@ authSubmitBtn.addEventListener('click', async () => {
     }))
     setQuota(quota)
     setCurrentSessionId('')
+    setSessions([])
+    sessionRenderCache.clear()
+    chatPanel.appendHistory([])
+    renderSessionSelect('')
     await refreshModels().catch(() => {})
+    await refreshSessionList().catch(() => {})
     authFeedback.textContent = isLoginMode ? '登录成功' : '注册成功'
     authDialog.classList.add('hidden')
     await ensureSessionReady()
@@ -1041,6 +1195,7 @@ logoutBtn.addEventListener('click', async () => {
   abortActiveStream('已停止生成。')
   await logoutUser().catch(() => {})
   clearSessionState()
+  sessionRenderCache.clear()
   chatPanel.setModels([], '')
   updateAuthUi()
   chatPanel.appendHistory([])

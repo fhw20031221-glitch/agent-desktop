@@ -103,11 +103,13 @@ function applyBlocksToContent(originalText, blocks = [], options = {}) {
   }
 
   let current = normalizeNewlines(originalText)
-  for (const block of blocks) {
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index]
     if (!normalizeNewlines(block.search)) {
       return {
         ok: false,
         error: '空 SEARCH 仅允许用于新建文件。',
+        failedIndex: index,
         before: originalText,
         after: originalText,
       }
@@ -117,6 +119,7 @@ function applyBlocksToContent(originalText, blocks = [], options = {}) {
       return {
         ok: false,
         error: next.error,
+        failedIndex: index,
         before: originalText,
         after: originalText,
       }

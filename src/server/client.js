@@ -44,11 +44,11 @@ export async function listModels() {
   return desktopChat().listModels()
 }
 
-export function startAskStream({ sessionId, payload, onActivity, onPartialResponse, onReasoning, onDone, onError }) {
-  return desktopChat().startAskStream({
-    sessionId,
+export function startAgentTurnStream({ payload, onWorking, onToolCall, onPartialResponse, onReasoning, onDone, onError }) {
+  return desktopChat().startAgentTurnStream({
     payload,
-    onActivity,
+    onWorking,
+    onToolCall,
     onPartialResponse,
     onReasoning,
     onDone,
