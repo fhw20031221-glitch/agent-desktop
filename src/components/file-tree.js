@@ -463,6 +463,8 @@ export class FileTree {
         path: normalized,
         name,
         kind: 'directory',
+        previewId: this.previewId,
+        previewStatus: 'added',
         previewOnly: true,
         children: [],
       }
@@ -487,6 +489,9 @@ export class FileTree {
 
       const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
       const parent = ensureDir(parentPath)
+      if (parent.path) {
+        parent.previewContainsChanges = true
+      }
       const node = { ...preview, path, name: path.split('/').pop() }
       parent.children.push(node)
       nodeMap.set(path, node)
@@ -578,16 +583,27 @@ export class FileTree {
   _renderFolder(entry, parent, depth) {
     const item = document.createElement('div')
     item.className = 'tree-item folder'
+    if (entry.previewStatus) {
+      item.classList.add('preview-folder-node', `preview-${entry.previewStatus}`)
+    } else if (entry.previewContainsChanges) {
+      item.classList.add('preview-folder-node', 'preview-contains-changes')
+    }
     item.dataset.path = entry.path
+    const isPreviewOpen = entry.previewOnly || entry.previewContainsChanges || this._hasPreviewDescendant(entry)
+    const folderIconClass = isPreviewOpen ? 'codicon codicon-folder-opened' : 'codicon codicon-folder'
+    const badge = entry.previewStatus
+      ? `<span class="tree-preview-badge" title="${this._escapeHtml('待新增文件夹')}">A</span>`
+      : ''
     item.innerHTML = `
       ${'<span class="indent"></span>'.repeat(depth)}
-      <span class="chevron codicon codicon-chevron-right"></span>
-      <span class="icon folder"><i class="codicon codicon-folder"></i></span>
+      <span class="chevron codicon codicon-chevron-right${isPreviewOpen ? ' open' : ''}"></span>
+      <span class="icon folder"><i class="${folderIconClass}"></i></span>
       <span class="name">${this._escapeHtml(entry.name)}</span>
-      <span class="tree-file-count">${this._countFiles(entry.children)}</span>`
+      <span class="tree-file-count">${this._countFiles(entry.children)}</span>
+      ${badge}`
 
     const childContainer = document.createElement('div')
-    childContainer.className = 'tree-children'
+    childContainer.className = `tree-children${isPreviewOpen ? ' open' : ''}`
 
     item.addEventListener('click', (e) => {
       e.stopPropagation()
@@ -639,6 +655,14 @@ export class FileTree {
       else if (entry.children) count += this._countFiles(entry.children)
     }
     return count
+  }
+
+  _hasPreviewDescendant(entry) {
+    for (const child of entry.children || []) {
+      if (child.previewStatus || child.previewContainsChanges) return true
+      if (child.kind === 'directory' && this._hasPreviewDescendant(child)) return true
+    }
+    return false
   }
 
   _escapeHtml(text) {

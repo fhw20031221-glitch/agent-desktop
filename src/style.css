@@ -378,7 +378,8 @@ html, body {
   text-overflow: ellipsis;
 }
 
-.tree-item.preview-file-node .name {
+.tree-item.preview-file-node .name,
+.tree-item.preview-folder-node.preview-added .name {
   font-style: italic;
 }
 
